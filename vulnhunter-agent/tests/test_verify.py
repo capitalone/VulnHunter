@@ -1062,6 +1062,28 @@ def _run_clone_request(monkeypatch, tmp_path, hints, *, ok_urls, aliases=None, c
     return clone_calls, state
 
 
+def test_process_clone_request_failed_odd_port_spelling_withdrawn_on_github(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The #7 scenario after #63: a github.com spelling on an odd port fails,
+    the plain HTTPS spelling clones, and the failed spelling is withdrawn from
+    ignored_hints (same identity on a GitHub host), so R6 does not reject
+    claims citing the working spelling."""
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        ["https://github.com:9999/acme/shared-lib", "https://github.com/acme/shared-lib"],
+        ok_urls={"https://github.com/acme/shared-lib"},
+    )
+    assert calls == [
+        "https://github.com:9999/acme/shared-lib",
+        "https://github.com/acme/shared-lib",
+    ]
+    assert len(state.additional_repos) == 1
+    assert state.ignored_hints == set()
+
+
 def test_process_clone_request_failed_spelling_does_not_block_working_one(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

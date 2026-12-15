@@ -75,6 +75,21 @@ def test_repo_identity_lowercases_path_on_the_configured_github_host() -> None:
     ) == "ghe.example.com/org/repo"
 
 
+@pytest.mark.parametrize(
+    ("url", "hosts"),
+    [
+        ("https://github.com:9999/acme/shared-lib", ()),
+        ("https://ghe.example.com:8443/acme/shared-lib", ("ghe.example.com",)),
+    ],
+)
+def test_repo_identity_ignores_the_port_on_github_hosts(url: str, hosts: tuple[str, ...]) -> None:
+    # A GitHub instance has one namespace; an odd-port spelling is the same
+    # repo (it just fails to clone), so the #7 withdrawal of failed spellings
+    # from ignored_hints keeps working.
+    host = url.split("/")[2].split(":")[0]
+    assert repo_identity(url, case_insensitive_hosts=hosts) == f"{host}/acme/shared-lib"
+
+
 def test_repo_identity_distinguishes_repos_and_hosts() -> None:
     assert repo_identity("https://github.com/org/a") != repo_identity(
         "https://github.com/org/b"

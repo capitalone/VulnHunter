@@ -80,7 +80,8 @@ def repo_identity(url: str, case_insensitive_hosts: Iterable[str] = ()) -> str:
 
     - A non-default port: ``git.example.com:8443/org/repo`` is not
       ``git.example.com/org/repo``. The scheme's default port (443, 80, 22,
-      9418) counts as no port.
+      9418) counts as no port, and on the GitHub hosts below the port is
+      dropped entirely.
     - Path case, except on hosts known to treat owner/repo
       case-insensitively: ``github.com`` and ``case_insensitive_hosts``
       (the configured GitHub host). A self-hosted forge may serve
@@ -107,7 +108,12 @@ def repo_identity(url: str, case_insensitive_hosts: Iterable[str] = ()) -> str:
     path = path.strip("/")
     insensitive = _CASE_INSENSITIVE_HOSTS | {h.strip().lower() for h in case_insensitive_hosts}
     if host in insensitive:
+        # One GitHub instance serves one namespace whatever port a spelling
+        # names (an odd port just fails to clone), so the port is dropped too.
+        # That keeps a failed ":9999" spelling in the same identity as the
+        # working one, so it is withdrawn from ignored_hints when that clones.
         path = path.lower()
+        port = None
     authority = f"{host}:{port}" if port is not None else host
     return f"{authority}/{path}"
 
