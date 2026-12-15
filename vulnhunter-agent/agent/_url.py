@@ -55,6 +55,71 @@ def redact(text: str) -> str:
     return s
 
 
+# Dict keys that mark a string value as a credential. Matched case-
+# insensitively by exact name or ``_suffix`` — never by bare substring,
+# so usage/routing fields such as ``input_tokens``, ``token_count`` and
+# ``token_endpoint`` are not treated as secrets. Bare secret *values* have
+# no shape for ``redact`` to catch, so a structured record keyed like
+# ``client_secret`` or ``db_password`` leaks into the audit stream without
+# this check (CWE-532). Masking is an accepted false positive for
+# non-secret values under these keys (e.g. ``public_key``).
+_SECRET_KEY_EXACT = frozenset(
+    {
+        "secret",
+        "password",
+        "passwd",
+        "token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+        "private_key",
+        "privatekey",
+        "access_token",
+        "refresh_token",
+    }
+)
+_SECRET_KEY_SUFFIXES = (
+    "_secret",
+    "_password",
+    "_passwd",
+    "_token",
+    "_api_key",
+    "_key",
+    "_credential",
+    "_private_key",
+)
+
+
+def is_secret_key(key: object) -> bool:
+    """True when ``key`` names a credential whose string value must be masked.
+
+    Usage and routing fields are intentionally excluded: ``token`` matches
+    ``..._token`` keys only, never ``input_tokens``/``token_count``/``token_endpoint``.
+    """
+    if not isinstance(key, str):
+        return False
+    k = key.strip().lower()
+    if not k:
+        return False
+    if k in _SECRET_KEY_EXACT:
+        return True
+    return k.endswith(_SECRET_KEY_SUFFIXES)
+
+
+def mask_secret_value(key: object, value: object) -> object:
+    """Return ``\"***\"`` for string values under secret-named keys.
+
+    Non-string values are returned untouched so counts, endpoints and
+    nested records keep their shape. Callers that also want redaction by
+    *shape* (embedded URLs, bearer headers, raw prefixes) apply ``redact``
+    to the result.
+    """
+    if isinstance(value, str) and is_secret_key(key):
+        return "***"
+    return value
+
+
 def _normalize_repo_path(path: str) -> str:
     """Normalize a URL path to a bare ``owner/repo`` form for prefix matching.
 

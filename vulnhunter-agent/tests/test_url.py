@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from agent._url import inject_token, redact
+from agent._url import inject_token, redact, is_secret_key, mask_secret_value
 
 
 # ---------------------------------------------------------------------------
@@ -212,3 +212,89 @@ def test_property_inject_only_modifies_matching_host(
         return  # skip the rare collision
     out = inject_token(url, token, expected)
     assert out == url
+
+
+# --------------------------------------------------------------------------- #
+# is_secret_key / mask_secret_value                                           #
+# --------------------------------------------------------------------------- #
+
+
+class TestIsSecretKey:
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "secret",
+            "SECRET",
+            " password ",
+            "password",
+            "passwd",
+            "token",
+            "TOKEN",
+            "api_key",
+            "API_KEY",
+            "apikey",
+            "authorization",
+            "credential",
+            "private_key",
+            "PRIVATE_KEY",
+            "access_token",
+            "refresh_token",
+            "db_password",
+            "signing_key",
+            "my_github_token",
+            "client_secret",
+        ],
+    )
+    def test_detects_secret_named_keys(self, key: str) -> None:
+        assert is_secret_key(key), key
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "event_type",
+            "event_id",
+            "repo_slug",
+            "app_id",
+            "report_id",
+            "actor",
+            "input_tokens",
+            "token_count",
+            "token_endpoint",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "notes",
+            "root_cause",
+            "url",
+            "status",
+            "finding_id",
+            "public_url",
+        ],
+    )
+    def test_rejects_non_secret_keys(self, key: str) -> None:
+        assert not is_secret_key(key), key
+
+    def test_non_string_key(self) -> None:
+        assert not is_secret_key(1)
+        assert not is_secret_key(None)
+
+
+class TestMaskSecretValue:
+    @pytest.mark.parametrize(
+        "key, value, expected",
+        [
+            ("client_secret", "SUPERSECRET", "***"),
+            ("password", "hunter2", "***"),
+            ("token", "ghp_abc", "***"),
+            ("db_password", "s3cret", "***"),
+            ("input_tokens", "12345", "12345"),
+            ("token_count", 7, 7),
+            ("token_endpoint", "https://oauth.example.com/token", "https://oauth.example.com/token"),
+            ("secret", 42, 42),
+            ("api_key", ["a", "b"], ["a", "b"]),
+            ("event_type", "scan_started", "scan_started"),
+        ],
+    )
+    def test_masks_string_values_under_secret_keys_only(
+        self, key: str, value: object, expected: object
+    ) -> None:
+        assert mask_secret_value(key, value) == expected

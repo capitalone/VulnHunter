@@ -22,6 +22,7 @@ from agent.audit import (
     build_verify_completed,
     build_verify_decision,
     build_verify_started,
+    _clean,
     event_id,
     event_time_now,
     finding_id_for,
@@ -999,3 +1000,36 @@ class TestPreScanAuditTrail:
         assert "PriorResultsError" in completed["notes"]
         # scan_duration_seconds is populated even on pre-flight failure.
         assert isinstance(completed.get("scan_duration_seconds"), int)
+
+
+# --------------------------------------------------------------------------- #
+# _clean: secret-key masking                                                  #
+# --------------------------------------------------------------------------- #
+
+
+class TestCleanSecretMasking:
+    def test_masks_bare_secret_values_under_secret_keys(self) -> None:
+        assert _clean(
+            {"client_secret": "SUPERSECRET", "token": "ghp_abc", "password": "hunter2"}
+        ) == {"client_secret": "***", "token": "***", "password": "***",}
+
+    def test_masks_nested_and_listed_records(self) -> None:
+        assert _clean(
+            {
+                "repo_properties": {"db_password": "s3cret", "notes": "ok"},
+                "items": [{"api_key": "k"}, {"event_type": "scan_started"}],
+            }
+        ) == {
+            "repo_properties": {"db_password": "***", "notes": "ok"},
+            "items": [{"api_key": "***"}, {"event_type": "scan_started"}],
+        }
+
+    def test_leaves_non_string_values_under_secret_keys_untouched(self) -> None:
+        assert _clean(
+            {"token_count": 42, "input_tokens": "12345", "token_endpoint": "https://x"}
+        ) == {"token_count": 42, "input_tokens": "12345", "token_endpoint": "https://x"}
+
+    def test_still_drops_none_and_redacts_shaped_values(self) -> None:
+        assert _clean(
+            {"a": None, "token": "ghp_abc123", "url": "https://u:p@h.com/x"}
+        ) == {"token": "***", "url": "https://***@h.com/x"}
