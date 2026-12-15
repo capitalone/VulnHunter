@@ -60,27 +60,62 @@ def _hint_host(url: str) -> str | None:
     return parsed.hostname.lower() if parsed.hostname else None
 
 
-def repo_identity(url: str) -> str:
-    """Normalize a resolved clone URL to a ``host/owner/repo`` identity key.
+_DEFAULT_PORTS = {"https": 443, "http": 80, "ssh": 22, "git": 9418}
+# Hosts that treat owner/repo case-insensitively. Callers add the configured
+# GitHub host (which may be a GitHub Enterprise hostname).
+_CASE_INSENSITIVE_HOSTS = frozenset({"github.com"})
+
+
+def repo_identity(url: str, case_insensitive_hosts: Iterable[str] = ()) -> str:
+    """Normalize a resolved clone URL to a ``host[:port]/owner/repo`` identity key.
 
     Used to dedupe cross-repo references that name the same repository in
     different spellings (alias vs. URL, ``.git`` suffix, trailing slash,
-    case, HTTPS vs. ``ssh://`` vs. scp-like ``git@host:path``) so that
-    duplicate mentions do not each consume a clone attempt. Scheme, user
-    info and port are dropped; host and path are lowercased (GitHub-style
-    hosts treat owner/repo case-insensitively).
+    HTTPS vs. ``ssh://`` vs. scp-like ``git@host:path``) so that duplicate
+    mentions do not each consume a clone attempt. Scheme and user info are
+    dropped and the host is lowercased.
+
+    Two things are kept so that distinct repositories never merge (a merged
+    second repo would be skipped with no R6 entry):
+
+    - A non-default port: ``git.example.com:8443/org/repo`` is not
+      ``git.example.com/org/repo``. The scheme's default port (443, 80, 22,
+      9418) counts as no port, and on the GitHub hosts below the port is
+      dropped entirely.
+    - Path case, except on hosts known to treat owner/repo
+      case-insensitively: ``github.com`` and ``case_insensitive_hosts``
+      (the configured GitHub host). A self-hosted forge may serve
+      ``Org/Repo`` and ``org/repo`` as two repositories.
     """
     cleaned = url.strip()
+    port: int | None = None
     if cleaned.startswith("git@") and "://" not in cleaned:
         host, _, path = cleaned[len("git@"):].partition(":")
     else:
         parsed = urlparse(cleaned)
         host = parsed.hostname or ""
         path = parsed.path
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if port is not None and _DEFAULT_PORTS.get(parsed.scheme.lower()) == port:
+            port = None
+    host = host.lower()
     path = path.strip("/")
     if path.lower().endswith(".git"):
         path = path[: -len(".git")]
-    return f"{host.lower()}/{path.strip('/').lower()}"
+    path = path.strip("/")
+    insensitive = _CASE_INSENSITIVE_HOSTS | {h.strip().lower() for h in case_insensitive_hosts}
+    if host in insensitive:
+        # One GitHub instance serves one namespace whatever port a spelling
+        # names (an odd port just fails to clone), so the port is dropped too.
+        # That keeps a failed ":9999" spelling in the same identity as the
+        # working one, so it is withdrawn from ignored_hints when that clones.
+        path = path.lower()
+        port = None
+    authority = f"{host}:{port}" if port is not None else host
+    return f"{authority}/{path}"
 
 
 def resolve_repo_hint(

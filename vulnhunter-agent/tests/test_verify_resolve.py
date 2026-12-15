@@ -40,6 +40,56 @@ def test_repo_identity_collapses_spellings_of_one_repo(url: str) -> None:
     assert repo_identity(url) == "github.com/org/repo"
 
 
+def test_repo_identity_keeps_a_non_default_port() -> None:
+    # Two repos served on different ports of one host are different repos.
+    assert repo_identity("https://git.example.com:8443/org/repo") != repo_identity(
+        "https://git.example.com/org/repo"
+    )
+    assert repo_identity("https://git.example.com:8443/org/repo") == (
+        "git.example.com:8443/org/repo"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://git.example.com:443/org/repo",
+        "http://git.example.com:80/org/repo",
+        "ssh://git@git.example.com:22/org/repo",
+    ],
+)
+def test_repo_identity_drops_the_default_port_for_the_scheme(url: str) -> None:
+    assert repo_identity(url) == "git.example.com/org/repo"
+
+
+def test_repo_identity_keeps_path_case_on_hosts_not_known_case_insensitive() -> None:
+    # A self-hosted forge may treat Org/Repo and org/repo as two repositories.
+    assert repo_identity("https://git.example.com/Org/Repo") != repo_identity(
+        "https://git.example.com/org/repo"
+    )
+
+
+def test_repo_identity_lowercases_path_on_the_configured_github_host() -> None:
+    assert repo_identity(
+        "https://ghe.example.com/Org/Repo", case_insensitive_hosts=("GHE.example.com",)
+    ) == "ghe.example.com/org/repo"
+
+
+@pytest.mark.parametrize(
+    ("url", "hosts"),
+    [
+        ("https://github.com:9999/acme/shared-lib", ()),
+        ("https://ghe.example.com:8443/acme/shared-lib", ("ghe.example.com",)),
+    ],
+)
+def test_repo_identity_ignores_the_port_on_github_hosts(url: str, hosts: tuple[str, ...]) -> None:
+    # A GitHub instance has one namespace; an odd-port spelling is the same
+    # repo (it just fails to clone), so the #7 withdrawal of failed spellings
+    # from ignored_hints keeps working.
+    host = url.split("/")[2].split(":")[0]
+    assert repo_identity(url, case_insensitive_hosts=hosts) == f"{host}/acme/shared-lib"
+
+
 def test_repo_identity_distinguishes_repos_and_hosts() -> None:
     assert repo_identity("https://github.com/org/a") != repo_identity(
         "https://github.com/org/b"

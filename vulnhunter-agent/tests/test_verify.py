@@ -961,6 +961,76 @@ def test_process_clone_request_duplicate_mentions_do_not_burn_budget(
     assert state.ignored_hints == set()
 
 
+@pytest.mark.parametrize(
+    ("github_host", "hints", "expected_clones"),
+    [
+        # Self-hosted forge (not the configured GitHub host): path case and a
+        # non-default port name different repositories, so each one clones.
+        (
+            "github.com",
+            [
+                "https://git.example.com/Org/Repo",
+                "https://git.example.com/org/repo",
+                "https://git.example.com:8443/org/repo",
+            ],
+            [
+                "https://git.example.com/Org/Repo",
+                "https://git.example.com/org/repo",
+                "https://git.example.com:8443/org/repo",
+            ],
+        ),
+        # The configured GitHub host (here a GitHub Enterprise hostname) treats
+        # owner/repo case-insensitively, and :443 is the default port: one repo.
+        (
+            "git.example.com",
+            [
+                "https://git.example.com/Org/Repo",
+                "https://git.example.com/org/repo",
+                "https://git.example.com:443/org/repo",
+            ],
+            ["https://git.example.com/Org/Repo"],
+        ),
+    ],
+)
+def test_process_clone_request_distinct_repos_on_one_host_are_not_merged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    github_host: str,
+    hints: list[str],
+    expected_clones: list[str],
+) -> None:
+    """#63 item 2: repo_identity used to lowercase the path and drop the port,
+    so two distinct repos that both clone could merge into one identity and
+    the second was skipped with no R6 entry. Path case is now kept except on
+    the configured GitHub host (and github.com), and a non-default port is
+    part of the identity."""
+    clone_calls: list[str] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        clone_calls.append(url)
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    state = verify_module._RunState()
+    verify_module._process_clone_request(
+        {"requested_sources": [{"repo_hint": h} for h in hints]},
+        state=state,
+        github_token="x",
+        github_host=github_host,
+        timeout_seconds=1,
+        additional_repos_dir=tmp_path / "additional_repos",
+        aliases={},
+        allowed_hosts=("git.example.com",),
+        max_additional_repos=5,
+    )
+
+    assert clone_calls == expected_clones
+    assert len(state.additional_repos) == len(expected_clones)
+    assert state.ignored_hints == set()
+
+
 def _run_clone_request(monkeypatch, tmp_path, hints, *, ok_urls, aliases=None, cap=5):
     """Drive _process_clone_request with a fake clone that succeeds only for
     URLs in ``ok_urls``; return (clone_calls, state)."""
@@ -990,6 +1060,28 @@ def _run_clone_request(monkeypatch, tmp_path, hints, *, ok_urls, aliases=None, c
         max_additional_repos=cap,
     )
     return clone_calls, state
+
+
+def test_process_clone_request_failed_odd_port_spelling_withdrawn_on_github(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The #7 scenario after #63: a github.com spelling on an odd port fails,
+    the plain HTTPS spelling clones, and the failed spelling is withdrawn from
+    ignored_hints (same identity on a GitHub host), so R6 does not reject
+    claims citing the working spelling."""
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        ["https://github.com:9999/acme/shared-lib", "https://github.com/acme/shared-lib"],
+        ok_urls={"https://github.com/acme/shared-lib"},
+    )
+    assert calls == [
+        "https://github.com:9999/acme/shared-lib",
+        "https://github.com/acme/shared-lib",
+    ]
+    assert len(state.additional_repos) == 1
+    assert state.ignored_hints == set()
 
 
 def test_process_clone_request_failed_spelling_does_not_block_working_one(
