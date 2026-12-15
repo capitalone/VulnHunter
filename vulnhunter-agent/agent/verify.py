@@ -1051,7 +1051,7 @@ def _process_clone_request(
                 hint,
             )
             continue
-        identity = repo_identity(url)
+        identity = repo_identity(url, case_insensitive_hosts=(github_host,))
         outcome = seen.get(identity)
         if outcome == "ok":
             # Already cloned under another spelling: nothing to do.
