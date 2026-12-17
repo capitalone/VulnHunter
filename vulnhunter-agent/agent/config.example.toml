@@ -193,10 +193,13 @@ retries = false
 # verify-specific knobs only.
 scratch_base_dir = "./verify_runs"
 clone_timeout_seconds = 300
-# Max distinct cross-repo references the pre-flight will try to clone per
-# verify run (failed clones count toward the cap). References past the cap
-# are not cloned and are annotated as unverifiable (R6). 0 disables
-# cross-repo cloning; must be >= 0.
+# Max cross-repo clone attempts per verify run, not counting references that
+# resolve through `repo_aliases` (below). Every other attempt counts, whether
+# the clone succeeds or fails. References that don't resolve, repeats of a repo
+# already cloned, and references skipped by this cap or the deadline are not
+# attempts. References past the cap are not cloned and are annotated as
+# unverifiable (R6). 0 disables all cross-repo cloning, aliases included; must
+# be >= 0.
 max_additional_repos = 10
 # Deadline (seconds) for the whole cross-repo clone phase. Each `git clone`
 # gets the smaller of `clone_timeout_seconds` and the time left. Removing the
@@ -212,6 +215,9 @@ clone_phase_deadline_seconds = 900
 # The agent never infers URLs: resolution is full-URL-or-alias only. When a
 # hint cannot be resolved, the agent annotates the comments file and the
 # final issue comment includes a Limitations line naming the ignored hint.
+# References that resolve through an alias are tried first and don't count
+# toward `max_additional_repos` (unless it is 0), so other references can't
+# crowd them out. `clone_phase_deadline_seconds` still applies to them.
 [verify.repo_aliases]
 # "platform-validators" = "https://github.com/your-org/platform-validators.git"
 # "shared-libs" = "git@github.com:your-org/shared-libs.git"

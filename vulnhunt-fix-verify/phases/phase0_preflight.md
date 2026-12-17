@@ -132,7 +132,7 @@ If `COMMENTS` was provided:
      controlled region.
    - A `<!-- /vulnhunt-fix-verify agent annotations -->` block
      **after** the END marker. Bullet list entries inside that
-     block name repo hints the agent could not resolve.
+     block name repo hints the agent has no local checkout for.
 
    **Marker integrity check** (defends against an attacker who
    includes a fake END marker inside the user-content region to
@@ -200,10 +200,10 @@ If `COMMENTS` was provided:
      anywhere in the claim text as a literal substring. If any
      surviving `H` matches, classify the claim as
      `rejected_unverifiable` with rationale prefix `R6: Agent
-     could not resolve hint <hint> to a clonable URL.` (use the
+     could not obtain a local checkout for hint <hint>.` (use the
      original-case `H` in the rationale). Short-circuits R1-R5
      (and importantly, R2 — when the agent's pre-flight has already
-     decided a hint is unresolvable, treating that same hint as a
+     decided a hint is unavailable, treating that same hint as a
      pending claim would re-request the source the agent already
      can't fetch). When R6 fires, the run **continues**. Hints
      that don't pass the safeguard still appear in the Limitations
