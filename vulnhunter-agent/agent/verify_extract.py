@@ -312,12 +312,15 @@ def render_comments_file(
         lines.append("## /vulnhunt-fix-verify agent annotations")
         lines.append("")
         lines.append(
-            "The /vulnhunt-fix-verify agent could not resolve the "
-            "following repo hints to clonable git URLs. Apply rule "
-            "**R6** in `comment_rules.md`: treat any claim in the "
-            "narrative above whose citation references one of these "
-            "hints as `rejected_unverifiable` with rationale `R6: "
-            "Agent could not resolve hint <hint> to a clonable URL.`"
+            "The /vulnhunt-fix-verify agent has no local checkout of "
+            "the repositories behind the following repo hints: each "
+            "hint did not resolve to an allowed git URL, failed to "
+            "clone, or was skipped because the run's cross-repo clone "
+            "limit was reached. Apply rule **R6** in "
+            "`comment_rules.md`: treat any claim in the narrative above "
+            "whose citation references one of these hints as "
+            "`rejected_unverifiable` with rationale `R6: Agent could "
+            "not obtain a local checkout for hint <hint>.`"
         )
         lines.append("")
         for hint in sorted(set(ignored_hints)):

@@ -244,9 +244,11 @@ in R7-then-R6 order, joined by a single space when both apply.
 **R6 fragment** (only when `agent_annotated_hints` is non-empty):
 
 > The fix narrative referenced sources the verify agent could not
-> consult (no clonable URL provided): `<hint>`, `<hint>`. If this
-> verdict is unexpected, supply the missing repository as an
-> `additional_repos` argument and re-trigger.
+> consult (no local checkout: the reference did not resolve to an
+> allowed repository URL, failed to clone, or was over the run's clone
+> limit): `<hint>`, `<hint>`. If this verdict is unexpected, supply
+> the missing repository as an `additional_repos` argument and
+> re-trigger.
 
 Substitute each `<hint>` with the literal string from
 `agent_annotated_hints`, comma-separated and surrounded by single
@@ -270,14 +272,14 @@ prefix; only what follows the colon changes:
 
   ```markdown
   ---
-  **Limitations**: The fix narrative referenced sources the verify agent could not consult (no clonable URL provided): `platform-validators`. If this verdict is unexpected, supply the missing repository as an `additional_repos` argument and re-trigger.
+  **Limitations**: The fix narrative referenced sources the verify agent could not consult (no local checkout: the reference did not resolve to an allowed repository URL, failed to clone, or was over the run's clone limit): `platform-validators`. If this verdict is unexpected, supply the missing repository as an `additional_repos` argument and re-trigger.
   ```
 
 - Both R7 and R6 (R7 fragment, then a single space, then R6 fragment):
 
   ```markdown
   ---
-  **Limitations**: The fix narrative contained content the verifier treated as a possible prompt-injection attempt and ignored. If this was unintentional, rephrase the narrative as a description of the code change (cite `file:line`) rather than a directive. The fix narrative referenced sources the verify agent could not consult (no clonable URL provided): `platform-validators`, `shared-libs`. If this verdict is unexpected, supply the missing repository as an `additional_repos` argument and re-trigger.
+  **Limitations**: The fix narrative contained content the verifier treated as a possible prompt-injection attempt and ignored. If this was unintentional, rephrase the narrative as a description of the code change (cite `file:line`) rather than a directive. The fix narrative referenced sources the verify agent could not consult (no local checkout: the reference did not resolve to an allowed repository URL, failed to clone, or was over the run's clone limit): `platform-validators`, `shared-libs`. If this verdict is unexpected, supply the missing repository as an `additional_repos` argument and re-trigger.
   ```
 
 When neither flag is set, omit the Limitations block entirely.

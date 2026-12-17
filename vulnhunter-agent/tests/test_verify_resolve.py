@@ -127,6 +127,29 @@ def test_resolve_repo_hint_handles_whitespace_padding() -> None:
     )
 
 
+# ---------- is_alias_hint ---------------------------------------------------
+
+
+def test_is_alias_hint_matches_resolve_repo_hint_alias_strategy() -> None:
+    """True exactly when ``resolve_repo_hint`` would resolve via an alias:
+    an exact (whitespace-trimmed) key that is not URL-shaped."""
+    aliases = {
+        "foo": "https://github.com/org/foo.git",
+        "org/bar": "https://github.com/org/bar",
+        # URL-shaped keys never resolve as aliases (strategy 1 wins).
+        "https://github.com/org/baz": "https://github.com/org/baz.git",
+    }
+    is_alias_hint = verify_resolve.is_alias_hint
+    assert is_alias_hint("foo", aliases)
+    assert is_alias_hint("  foo  ", aliases)
+    assert is_alias_hint("org/bar", aliases)
+    assert not is_alias_hint("Foo", aliases)
+    assert not is_alias_hint("https://github.com/org/foo", aliases)
+    assert not is_alias_hint("https://github.com/org/baz", aliases)
+    assert not is_alias_hint("", aliases)
+    assert not is_alias_hint("foo", {})
+
+
 # ---------- clone_additional_repo (wiring with monkeypatch) ----------------
 
 

@@ -1097,6 +1097,143 @@ def test_process_clone_request_spelling_after_cap_skip_is_ignored(
     }
 
 
+_ALIASES = {"platform-validators": "https://github.com/acme/platform-validators.git"}
+
+
+def test_process_clone_request_alias_not_crowded_out_by_earlier_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#63 crowd-out: the attempt budget is spent in the extractor's output
+    order, so resolvable URLs (attacker-supplied, from comment text) ahead
+    of an operator-configured alias used to push it past the cap and the
+    aliased repo was never cloned. Alias-resolved hints are exempt from the
+    budget: the alias still clones, and the URLs past the cap are recorded
+    for R6 as before."""
+    urls = [f"https://github.com/org/junk-{i}" for i in range(5)]
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        [*urls, "platform-validators"],
+        ok_urls=set(urls) | set(_ALIASES.values()),
+        aliases=_ALIASES,
+        cap=2,
+    )
+    assert calls == [*urls[:2], "https://github.com/acme/platform-validators.git"]
+    assert len(state.additional_repos) == 3
+    assert state.ignored_hints == set(urls[2:])
+
+
+def test_process_clone_request_alias_clones_repo_whose_url_was_capped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An alias exempt from the cap also bypasses the capped-duplicate skip:
+    when a URL spelling of the aliased repo was already skipped by the cap,
+    the alias still clones it. The capped spelling is then withdrawn from
+    ignored_hints (R6 matches by substring and would otherwise reject claims
+    citing the repo), and the repo no longer counts as skipped by the cap."""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="agent.verify"):
+        calls, state = _run_clone_request(
+            monkeypatch,
+            tmp_path,
+            [
+                "https://github.com/org/a",
+                "https://github.com/acme/platform-validators",
+                "platform-validators",
+                "https://github.com/acme/platform-validators.git",
+            ],
+            ok_urls={"https://github.com/org/a", *_ALIASES.values()},
+            aliases=_ALIASES,
+            cap=1,
+        )
+    assert calls == [
+        "https://github.com/org/a",
+        "https://github.com/acme/platform-validators.git",
+    ]
+    assert len(state.additional_repos) == 2
+    assert state.ignored_hints == set()
+    assert not [r for r in caplog.records if "cap reached" in r.getMessage()]
+
+
+def test_process_clone_request_failed_alias_does_not_charge_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A failing alias is attempted once (repeat mentions of the same key are
+    already ignored) and doesn't spend the budget other references need."""
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        [
+            "platform-validators",
+            "platform-validators",
+            "https://github.com/org/a",
+            "https://github.com/org/b",
+        ],
+        ok_urls={"https://github.com/org/a", "https://github.com/org/b"},
+        aliases=_ALIASES,
+        cap=1,
+    )
+    assert calls == [
+        "https://github.com/acme/platform-validators.git",
+        "https://github.com/org/a",
+    ]
+    assert state.ignored_hints == {"platform-validators", "https://github.com/org/b"}
+
+
+def test_process_clone_request_failed_alias_keeps_capped_repo_capped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When an exempt alias fails to clone a repo the cap already skipped,
+    later URL spellings of that repo stay skipped: the failure must not
+    reopen the repo to budget-charged retries."""
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        [
+            "https://github.com/org/a",
+            "https://github.com/acme/platform-validators",
+            "platform-validators",
+            "https://github.com/acme/platform-validators.git",
+        ],
+        ok_urls={"https://github.com/org/a"},
+        aliases=_ALIASES,
+        cap=1,
+    )
+    assert calls == [
+        "https://github.com/org/a",
+        "https://github.com/acme/platform-validators.git",
+    ]
+    assert state.ignored_hints == {
+        "https://github.com/acme/platform-validators",
+        "platform-validators",
+        "https://github.com/acme/platform-validators.git",
+    }
+
+
+def test_process_clone_request_cap_zero_skips_aliases_too(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """``max_additional_repos = 0`` disables cross-repo cloning entirely:
+    the alias exemption does not apply."""
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        ["platform-validators"],
+        ok_urls=set(_ALIASES.values()),
+        aliases=_ALIASES,
+        cap=0,
+    )
+    assert calls == []
+    assert state.ignored_hints == {"platform-validators"}
+
+
 def test_process_clone_request_records_over_cap_hints_as_ignored(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1270,6 +1407,29 @@ async def test_preflight_cap_zero_disables_cross_repo_cloning(
     assert clone_calls == []
     assert state.additional_repos == []
     assert state.ignored_hints == set(hints)
+
+
+@pytest.mark.asyncio
+async def test_preflight_configured_alias_not_crowded_out(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    verify_config,
+) -> None:
+    """End to end through the pre-flight: ``config.verify.repo_aliases``
+    reaches the clone loop, so an alias listed after more resolvable URLs
+    than the cap still clones (#63)."""
+    config = _with_max_additional_repos(verify_config, 2)
+    config = dataclasses.replace(
+        config, verify=dataclasses.replace(config.verify, repo_aliases=_ALIASES)
+    )
+    urls = [f"https://github.com/org/repo-{i}" for i in range(4)]
+
+    clone_calls, state = await _run_preflight_with_extracted_refs(
+        monkeypatch, tmp_path, config, [*urls, "platform-validators"]
+    )
+
+    assert clone_calls == [*urls[:2], _ALIASES["platform-validators"]]
+    assert state.ignored_hints == set(urls[2:])
 
 
 @pytest.mark.asyncio

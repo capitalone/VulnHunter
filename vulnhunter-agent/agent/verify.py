@@ -75,6 +75,7 @@ from .verify_resolve import (
     authorized_token_path_prefixes,
     clone_additional_repo,
     clone_target_repo,
+    is_alias_hint,
     repo_identity,
     resolve_repo_hint,
     stage_report,
@@ -1007,6 +1008,15 @@ def _process_clone_request(
     regardless of whether that clone ultimately succeeds. Cheap early-skips
     (empty hint, already-ignored, unresolved) do NOT consume the budget.
 
+    Alias-resolved hints (``is_alias_hint``: the hint is a key of the
+    operator-authored ``aliases``) are exempt from the budget whenever the
+    cap is above 0. The budget is spent in the extractor's output order, so
+    otherwise enough attacker-supplied resolvable URLs ahead of a configured
+    alias would push it past the cap and the aliased repo would never be
+    cloned (#63). The exemption is bounded by the alias table itself: each
+    alias key is attempted at most once per run. ``max_additional_repos = 0``
+    still disables cross-repo cloning entirely, aliases included.
+
     Duplicate mentions of the same repository — keyed by
     ``repo_identity`` of the resolved URL, so an alias, an ``org/repo``
     alias key and the various URL spellings of one repo collapse — are
@@ -1014,14 +1024,16 @@ def _process_clone_request(
 
     - **cloned**: later spellings are skipped (no re-clone, no budget).
     - **skipped by the cap**: later spellings are recorded in
-      ``state.ignored_hints`` too, so R6 covers claims citing any spelling.
+      ``state.ignored_hints`` too, so R6 covers claims citing any spelling,
+      except an alias-resolved spelling, which is exempt from the cap and is
+      tried.
     - **clone failed**: the next spelling IS tried, charging the budget as
       usual. Clone failures depend on the URL (transport, credentials, port),
       not the repo, so one bad spelling — an SSH URL on a runner without a
       key, or a bogus port in a comment — must not block a working one.
       Repeated failing spellings each cost an attempt, which the cap bounds.
-      Once a spelling clones, earlier failed spellings of that repo are
-      removed from ``state.ignored_hints`` again: R6 matches by
+      Once a spelling clones, earlier failed or cap-skipped spellings of
+      that repo are removed from ``state.ignored_hints`` again: R6 matches by
       case-insensitive substring, so a stale entry would reject claims that
       cite the repo under its working spelling.
 
@@ -1035,13 +1047,17 @@ def _process_clone_request(
     # repo identity -> outcome of the latest attempt: "ok", "failed", "capped"
     seen: dict[str, str] = {}
     # repo identity -> hints this call added to ignored_hints after a failed
-    # clone, so they can be withdrawn if a later spelling clones.
-    failed_hints: dict[str, list[str]] = {}
-    skipped = 0
+    # clone or a cap skip, so they can be withdrawn if a later spelling clones.
+    unreached_hints: dict[str, list[str]] = {}
+    # identities skipped by the cap and not cloned by a later alias spelling.
+    capped: set[str] = set()
     for entry in sources:
         hint = (entry or {}).get("repo_hint", "")
         if not hint or hint in state.ignored_hints:
             continue
+        # Operator-configured aliases are exempt from the attempt budget so
+        # attacker-supplied URLs earlier in the list can't crowd them out.
+        exempt = max_additional_repos > 0 and is_alias_hint(hint, aliases)
         url = resolve_repo_hint(hint, aliases, allowed_hosts=allowed_hosts)
         if url is None:
             state.ignored_hints.add(hint)
@@ -1056,23 +1072,26 @@ def _process_clone_request(
         if outcome == "ok":
             # Already cloned under another spelling: nothing to do.
             continue
-        if outcome == "capped":
+        if outcome == "capped" and not exempt:
             # Already skipped by the cap: record this spelling for R6 too.
             state.ignored_hints.add(hint)
+            unreached_hints.setdefault(identity, []).append(hint)
             continue
-        # outcome is None (first mention) or "failed" (an earlier spelling
-        # failed to clone; this one may work), so fall through and try it.
-        # This entry cleared the cheap pre-checks and is about to reach the
-        # (expensive) clone stage: charge the attempt budget here so that
-        # failed clones count too.
-        if attempts >= max_additional_repos:
-            # Over the cap: don't clone, but record the hint so the R6
-            # annotation tells the skill the verifier lacked access to it.
-            seen[identity] = "capped"
-            state.ignored_hints.add(hint)
-            skipped += 1
-            continue
-        attempts += 1
+        # outcome is None (first mention), "failed" (an earlier spelling
+        # failed to clone; this one may work) or "capped" with an exempt
+        # alias spelling, so fall through and try it. A non-exempt entry
+        # that reaches the (expensive) clone stage charges the attempt
+        # budget here so that failed clones count too.
+        if not exempt:
+            if attempts >= max_additional_repos:
+                # Over the cap: don't clone, but record the hint so the R6
+                # annotation tells the skill the verifier lacked access to it.
+                seen[identity] = "capped"
+                capped.add(identity)
+                state.ignored_hints.add(hint)
+                unreached_hints.setdefault(identity, []).append(hint)
+                continue
+            attempts += 1
         try:
             clone_root = additional_repos_dir / _sanitize_clone_subdir(hint)
             local = clone_additional_repo(
@@ -1084,9 +1103,10 @@ def _process_clone_request(
                 allowed_token_path_prefixes=allowed_token_path_prefixes,
             )
         except ResolveError as exc:
-            seen[identity] = "failed"
+            if outcome != "capped":
+                seen[identity] = "failed"
             state.ignored_hints.add(hint)
-            failed_hints.setdefault(identity, []).append(hint)
+            unreached_hints.setdefault(identity, []).append(hint)
             logger.warning(
                 "Repo hint %r resolved to %s but clone failed (%s); "
                 "annotating under R6.",
@@ -1096,12 +1116,14 @@ def _process_clone_request(
             )
             continue
         seen[identity] = "ok"
-        for stale in failed_hints.pop(identity, []):
+        capped.discard(identity)
+        for stale in unreached_hints.pop(identity, []):
             state.ignored_hints.discard(stale)
         if local in state.additional_repos:
             continue
         state.additional_repos.append(local)
         logger.info("Resolved additional repo %r -> %s", hint, local)
+    skipped = len(capped)
     if skipped:
         logger.warning(
             "Additional-repo clone-attempt cap reached (%d); skipped %d "

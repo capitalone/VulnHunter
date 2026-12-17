@@ -267,7 +267,9 @@ class VerifyConfig:
     # pre-flight cross-repo extractor) to a clonable git URL. The
     # agent never infers URLs; resolution is full-URL-or-alias only
     # (design §8.3). Loaded from TOML directly — not overridable via
-    # env vars because alias tables are a team-level concern.
+    # env vars because alias tables are a team-level concern. Hints that
+    # resolve through an alias don't count toward ``max_additional_repos``
+    # (unless it is 0), so other references can't crowd them out.
     repo_aliases: dict[str, str]
     # Extra hostnames (beyond ``github.host``) on which a URL-shaped
     # ``repo_hint`` may be resolved as a clone target. A URL hint whose
