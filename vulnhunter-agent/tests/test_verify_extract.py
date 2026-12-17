@@ -252,6 +252,42 @@ def test_render_comments_file_appends_r6_block_when_hints_present() -> None:
     assert "`shared-libs`" in rendered
 
 
+
+_R6_RATIONALE = "R6: Agent could not obtain a local checkout for hint <hint>."
+_SKILL_DIR = Path(__file__).resolve().parents[2] / "vulnhunt-fix-verify"
+
+
+def test_render_comments_file_r6_block_covers_every_unreached_cause() -> None:
+    """#63: ignored hints are not only unresolvable ones; a hint whose clone
+    failed or that the clone-attempt cap skipped lands in the same list. The
+    annotation must not claim every hint failed to resolve to a URL."""
+    narratives = [
+        IssueNarrative(issue_number=10, finding_id="VULN-001", sections=["x\n"])
+    ]
+    rendered = render_comments_file(narratives, ignored_hints=["shared-libs"])
+    assert "clonable URL" not in rendered
+    assert "failed to clone" in rendered
+    assert "clone limit" in rendered
+    assert _R6_RATIONALE in rendered
+
+
+@pytest.mark.parametrize(
+    "doc", ["comment_rules.md", "phases/phase0_preflight.md"]
+)
+def test_skill_docs_use_the_agent_r6_rationale(doc: str) -> None:
+    """The skill must emit the same R6 rationale the agent's annotation
+    block asks for. Markdown may wrap the prefix across lines."""
+    text = " ".join((_SKILL_DIR / doc).read_text(encoding="utf-8").split())
+    assert _R6_RATIONALE in text
+    assert "could not resolve hint" not in text
+
+
+def test_limitations_wording_does_not_assume_unresolvable_hints() -> None:
+    """The Limitations line covers cap-skipped and failed-clone hints too."""
+    text = (_SKILL_DIR / "phases" / "phase2_verify.md").read_text(encoding="utf-8")
+    assert "no clonable URL provided" not in text
+
+
 def test_render_comments_file_omits_r6_block_when_no_hints() -> None:
     narratives = [
         IssueNarrative(issue_number=10, finding_id="VULN-001", sections=["x\n"])

@@ -203,6 +203,9 @@ max_additional_repos = 10
 # The agent never infers URLs: resolution is full-URL-or-alias only. When a
 # hint cannot be resolved, the agent annotates the comments file and the
 # final issue comment includes a Limitations line naming the ignored hint.
+# References that resolve through an alias don't count toward
+# `max_additional_repos` (unless it is 0), so a long list of other references
+# can't crowd them out.
 [verify.repo_aliases]
 # "platform-validators" = "https://github.com/your-org/platform-validators.git"
 # "shared-libs" = "git@github.com:your-org/shared-libs.git"

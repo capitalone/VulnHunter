@@ -173,7 +173,8 @@ def _coerce_sources(parsed: Any) -> list[dict[str, str]]:
     Deliberately NOT length-capped: the single control on cross-repo
     clone work is ``config.verify.max_additional_repos``, enforced by
     ``verify._process_clone_request`` *after* hint resolution and
-    dedup. Truncating here would drop real references behind junk or
+    dedup (references resolved through operator ``repo_aliases`` are
+    exempt from it). Truncating here would drop real references behind junk or
     unresolvable ones and make a configured cap above the truncation
     point inert.
     """

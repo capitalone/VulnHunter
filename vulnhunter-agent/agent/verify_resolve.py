@@ -123,6 +123,17 @@ def resolve_repo_hint(
     return aliases.get(cleaned)
 
 
+def is_alias_hint(hint: str, aliases: dict[str, str]) -> bool:
+    """True when ``resolve_repo_hint`` would resolve ``hint`` through an
+    operator-authored ``aliases`` entry (strategy 2), not as a URL.
+
+    Alias-resolved references come from trusted config, so the clone loop
+    exempts them from the attempt budget that bounds attacker-supplied URLs.
+    """
+    cleaned = (hint or "").strip()
+    return bool(cleaned) and not _URL_LIKE_RE.match(cleaned) and cleaned in aliases
+
+
 def authorized_token_path_prefixes(
     aliases: dict[str, str], extra: Iterable[str] = ()
 ) -> tuple[str, ...]:
