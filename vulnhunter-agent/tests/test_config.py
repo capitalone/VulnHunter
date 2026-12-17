@@ -592,6 +592,32 @@ client_secret = "y"
         with pytest.raises(ValueError, match="max_additional_repos"):
             load_config(path)
 
+    def test_verify_clone_phase_deadline_defaults_to_900(self, tmp_path: Path) -> None:
+        path = tmp_path / "cfg.toml"
+        path.write_text(self._VERIFY_MIN_TOML)
+        assert load_config(path).verify.clone_phase_deadline_seconds == 900
+
+    def test_verify_clone_phase_deadline_parses_from_toml(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "cfg.toml"
+        path.write_text(
+            self._VERIFY_MIN_TOML + "[verify]\nclone_phase_deadline_seconds = 120\n"
+        )
+        assert load_config(path).verify.clone_phase_deadline_seconds == 120
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_verify_clone_phase_deadline_non_positive_rejected(
+        self, tmp_path: Path, value: int
+    ) -> None:
+        path = tmp_path / "cfg.toml"
+        path.write_text(
+            self._VERIFY_MIN_TOML
+            + f"[verify]\nclone_phase_deadline_seconds = {value}\n"
+        )
+        with pytest.raises(ValueError, match="clone_phase_deadline_seconds"):
+            load_config(path)
+
 
 # ---------------------------------------------------------------------------
 # [logging] section

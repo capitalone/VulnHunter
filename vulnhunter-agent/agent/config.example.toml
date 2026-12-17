@@ -198,6 +198,10 @@ clone_timeout_seconds = 300
 # are not cloned and are annotated as unverifiable (R6). 0 disables
 # cross-repo cloning; must be >= 0.
 max_additional_repos = 10
+# Overall deadline (seconds) for the whole cross-repo clone phase. Each clone
+# gets at most the time left; references not reached before the deadline are
+# not cloned and are annotated as unverifiable (R6). Must be > 0.
+clone_phase_deadline_seconds = 900
 
 # `repo_aliases` maps a free-form `repo_hint` string to a clonable git URL.
 # The agent never infers URLs: resolution is full-URL-or-alias only. When a
