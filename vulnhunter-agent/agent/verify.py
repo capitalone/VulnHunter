@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -912,6 +913,7 @@ async def _preflight_clone_requests(
             config.verify.repo_aliases, config.verify.token_path_prefixes
         ),
         max_additional_repos=config.verify.max_additional_repos,
+        clone_phase_deadline_seconds=config.verify.clone_phase_deadline_seconds,
     )
     logger.info(
         "Pre-flight resolved %d additional repo(s); %d ignored.",
@@ -985,6 +987,7 @@ def _process_clone_request(
     allowed_hosts: tuple[str, ...] = (),
     allowed_token_path_prefixes: tuple[str, ...] = (),
     max_additional_repos: int = VerifyConfig.max_additional_repos,
+    clone_phase_deadline_seconds: int = VerifyConfig.clone_phase_deadline_seconds,
 ) -> None:
     """Resolve the requested sources, cloning each that resolves and
     recording the rest as ignored.
@@ -1028,16 +1031,25 @@ def _process_clone_request(
     Resolvable references past the cap are not cloned but ARE recorded in
     ``state.ignored_hints`` (every spelling), so the R6 annotation tells
     the skill the verifier had no local access to them.
+
+    The cap alone still allows ``max_additional_repos`` x ``timeout_seconds``
+    of cloning. ``clone_phase_deadline_seconds`` bounds the whole phase: each
+    clone gets at most the time left before the deadline, and once it has
+    passed, remaining references are handled like those past the cap (not
+    cloned, every spelling recorded in ``state.ignored_hints``).
     """
     additional_repos_dir.mkdir(parents=True, exist_ok=True)
     sources = payload.get("requested_sources", []) or []
+    deadline = time.monotonic() + clone_phase_deadline_seconds
     attempts = 0
     # repo identity -> outcome of the latest attempt: "ok", "failed", "capped"
+    # (skipped by the attempt cap or by the phase deadline)
     seen: dict[str, str] = {}
     # repo identity -> hints this call added to ignored_hints after a failed
     # clone, so they can be withdrawn if a later spelling clones.
     failed_hints: dict[str, list[str]] = {}
     skipped = 0
+    skipped_deadline = 0
     for entry in sources:
         hint = (entry or {}).get("repo_hint", "")
         if not hint or hint in state.ignored_hints:
@@ -1072,6 +1084,13 @@ def _process_clone_request(
             state.ignored_hints.add(hint)
             skipped += 1
             continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            # Clone phase deadline passed: same handling as the cap.
+            seen[identity] = "capped"
+            state.ignored_hints.add(hint)
+            skipped_deadline += 1
+            continue
         attempts += 1
         try:
             clone_root = additional_repos_dir / _sanitize_clone_subdir(hint)
@@ -1080,7 +1099,8 @@ def _process_clone_request(
                 clone_root,
                 github_token=github_token,
                 github_host=github_host,
-                timeout_seconds=timeout_seconds,
+                # Never let one clone run past the phase deadline.
+                timeout_seconds=min(timeout_seconds, math.ceil(remaining)),
                 allowed_token_path_prefixes=allowed_token_path_prefixes,
             )
         except ResolveError as exc:
@@ -1110,6 +1130,14 @@ def _process_clone_request(
             "attacker-supplied references.",
             max_additional_repos,
             skipped,
+        )
+    if skipped_deadline:
+        logger.warning(
+            "Cross-repo clone phase deadline reached (%ds); skipped %d "
+            "further distinct cross-repo reference(s) and recorded them as "
+            "ignored (R6).",
+            clone_phase_deadline_seconds,
+            skipped_deadline,
         )
 
 

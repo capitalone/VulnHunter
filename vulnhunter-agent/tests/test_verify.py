@@ -773,6 +773,12 @@ def test_clone_cap_default_has_single_source_of_truth() -> None:
         .default
     )
     assert default == VerifyConfig.max_additional_repos
+    deadline_default = (
+        inspect.signature(verify_module._process_clone_request)
+        .parameters["clone_phase_deadline_seconds"]
+        .default
+    )
+    assert deadline_default == VerifyConfig.clone_phase_deadline_seconds
 
 
 def test_process_clone_request_caps_additional_repos(
@@ -1153,6 +1159,180 @@ def test_process_clone_request_records_over_cap_hints_as_ignored(
     cap_msgs = [r.getMessage() for r in caplog.records if "cap reached" in r.getMessage()]
     assert len(cap_msgs) == 1
     assert "skipped 2 " in cap_msgs[0]
+
+
+class _FakeClock:
+    """Stand-in for ``time.monotonic`` that only moves when told to."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_process_clone_request_stops_at_phase_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #63 item 3: the attempt cap alone still allows
+    ``max_additional_repos`` x ``clone_timeout_seconds`` of cloning (about
+    50 minutes at the defaults). Once the overall clone-phase deadline has
+    passed, no further clone may start, and every remaining distinct
+    reference (and each later spelling of it) MUST be recorded in
+    ``state.ignored_hints`` for R6, even though the cap is not reached."""
+    import logging
+
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    clone_calls: list[str] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        clone_calls.append(url)
+        clock.now += 40  # each clone takes 40s of the 100s phase budget
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    state = verify_module._RunState()
+    sources = [
+        {"repo_hint": "https://github.com/org/a"},
+        {"repo_hint": "https://github.com/org/b"},
+        {"repo_hint": "https://github.com/org/c"},  # starts at t=80, finishes at 120
+        {"repo_hint": "https://github.com/org/d"},  # deadline passed
+        {"repo_hint": "https://github.com/org/d.git"},  # later spelling of d
+        {"repo_hint": "https://github.com/org/a.git"},  # already cloned
+    ]
+    with caplog.at_level(logging.WARNING, logger="agent.verify"):
+        verify_module._process_clone_request(
+            {"requested_sources": sources},
+            state=state,
+            github_token="x",
+            github_host="github.com",
+            timeout_seconds=300,
+            additional_repos_dir=tmp_path / "additional_repos",
+            aliases={},
+            allowed_hosts=("github.com",),
+            max_additional_repos=10,
+            clone_phase_deadline_seconds=100,
+        )
+
+    assert clone_calls == [
+        "https://github.com/org/a",
+        "https://github.com/org/b",
+        "https://github.com/org/c",
+    ]
+    assert len(state.additional_repos) == 3
+    assert state.ignored_hints == {
+        "https://github.com/org/d",
+        "https://github.com/org/d.git",
+    }
+    msgs = [r.getMessage() for r in caplog.records]
+    deadline_msgs = [m for m in msgs if "deadline reached" in m]
+    assert len(deadline_msgs) == 1
+    assert "skipped 1 " in deadline_msgs[0]
+    assert not any("cap reached" in m for m in msgs)
+
+
+def test_process_clone_request_clone_timeout_shrinks_to_time_left(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A single clone must not run past the phase deadline: each clone's
+    timeout is the smaller of ``timeout_seconds`` and the time left
+    (rounded up to whole seconds), so the phase is bounded by the deadline
+    rather than by the deadline plus one full clone timeout."""
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    timeouts: list[int] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        timeouts.append(kwargs["timeout_seconds"])
+        clock.now += 250.5
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    state = verify_module._RunState()
+    verify_module._process_clone_request(
+        {
+            "requested_sources": [
+                {"repo_hint": f"https://github.com/org/repo-{i}"} for i in range(4)
+            ]
+        },
+        state=state,
+        github_token="x",
+        github_host="github.com",
+        timeout_seconds=300,
+        additional_repos_dir=tmp_path / "additional_repos",
+        aliases={},
+        allowed_hosts=("github.com",),
+        clone_phase_deadline_seconds=600,
+    )
+
+    # 600s left -> full 300; 349.5 left -> 300; 99.0 left -> 99; then expired.
+    assert timeouts == [300, 300, 99]
+    assert state.ignored_hints == {"https://github.com/org/repo-3"}
+
+
+@pytest.mark.asyncio
+async def test_preflight_passes_configured_clone_phase_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    verify_config,
+) -> None:
+    """``config.verify.clone_phase_deadline_seconds`` is what reaches the
+    clone loop: with a 10s deadline and a 300s per-clone timeout, each clone
+    is given at most 10s. (Real clock here: the fakes take no time, so the
+    time left rounds up to the full 10s.)"""
+    from agent import verify_refs as refs_mod
+
+    config = dataclasses.replace(
+        verify_config,
+        verify=dataclasses.replace(
+            verify_config.verify,
+            clone_timeout_seconds=300,
+            clone_phase_deadline_seconds=10,
+        ),
+    )
+
+    async def fake_call_json(**kwargs):
+        return {
+            "requested_sources": [
+                {"claim_excerpt": "see", "repo_hint": h, "reason": "x-repo"}
+                for h in ("https://github.com/org/a", "https://github.com/org/b")
+            ]
+        }
+
+    timeouts: list[int] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        timeouts.append(kwargs["timeout_seconds"])
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(refs_mod._llm, "call_json", fake_call_json)
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    monkeypatch.setattr(
+        verify_module, "_build_preflight_text", lambda records: "comments"
+    )
+    _patch_token_manager(monkeypatch)
+
+    state = verify_module._RunState()
+    await verify_module._preflight_clone_requests(
+        records=[],
+        state=state,
+        config=config,
+        host="github.com",
+        run_dir=tmp_path,
+    )
+
+    assert timeouts == [10, 10]
+    assert len(state.additional_repos) == 2
 
 
 async def _run_preflight_with_extracted_refs(
