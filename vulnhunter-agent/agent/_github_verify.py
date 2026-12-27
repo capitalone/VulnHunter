@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 
 from ._github import api_base
 
@@ -192,7 +192,7 @@ def issue_host(url: str) -> str:
 
 
 async def _request_with_retry(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     method: str,
     url: str,
     *,
@@ -200,14 +200,14 @@ async def _request_with_retry(
     params: dict | None = None,
     expected_codes: tuple[int, ...] = (200,),
     context: str = "",
-) -> httpx.Response:
+) -> httpx2.Response:
     """One HTTP request with a single retry on 429/5xx."""
     attempts = 0
     while True:
         attempts += 1
         try:
             resp = await client.request(method, url, json=json, params=params)
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             if attempts > 1:
                 raise GitHubVerifyError(
                     f"{context} failed after retry: {exc!r}"
@@ -238,7 +238,7 @@ async def _request_with_retry(
 
 
 async def get_issue(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
 ) -> FetchedIssue:
@@ -266,7 +266,7 @@ async def get_issue(
 
 
 async def list_comments(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
     *,
@@ -331,7 +331,7 @@ async def list_comments(
 
 
 async def list_events(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
     *,
@@ -437,7 +437,7 @@ query PullEdits($owner: String!, $name: String!, $number: Int!) {
 
 
 async def list_user_content_edits(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
     *,
@@ -544,7 +544,7 @@ async def list_user_content_edits(
 
 
 async def post_comment(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
     body: str,
@@ -566,7 +566,7 @@ async def post_comment(
 
 
 async def reopen_issue(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
 ) -> None:
@@ -588,11 +588,11 @@ async def reopen_issue(
 # ---- Session helper --------------------------------------------------------
 
 
-def make_client(token: str, *, verify_ssl=True, timeout: float = 30.0) -> httpx.AsyncClient:
-    """Construct an httpx.AsyncClient with the verify-path headers and
+def make_client(token: str, *, verify_ssl=True, timeout: float = 30.0) -> httpx2.AsyncClient:
+    """Construct an httpx2.AsyncClient with the verify-path headers and
     retry-friendly defaults. The caller is responsible for closing it
     (``async with`` recommended)."""
-    return httpx.AsyncClient(
+    return httpx2.AsyncClient(
         verify=verify_ssl,
         timeout=timeout,
         headers=_headers(token),

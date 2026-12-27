@@ -20,9 +20,9 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent import verify as verify_module
 from agent._github_verify import IssueComment, IssueEvent
@@ -50,8 +50,8 @@ def _stub_tls(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin ``resolve_verify`` to ``True`` for every test in this file.
 
     The real implementation returns a CA-bundle path string when one is
-    configured, which httpx 0.28+ rejects with a DeprecationWarning that fails the
-    test. Tests don't exercise TLS, so True is the right value here.
+    configured. HTTPX2 deprecates string paths for verify, and pytest treats
+    that warning as an error. These tests don't exercise TLS.
     """
     monkeypatch.setattr(verify_module, "resolve_verify", lambda tls: True)
 
@@ -131,7 +131,7 @@ def _disposition_for(*finding_ids: str, verdict: str = "FIXED") -> dict:
 
 
 def _mock_rest_calls(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     issues: dict[int, dict],
     edits: dict[int, dict] | None = None,
     comments: dict[int, list] | None = None,
@@ -144,33 +144,33 @@ def _mock_rest_calls(
     ``comments`` / ``events``: number → list[dict] (defaults to empty).
     """
     for number, payload in issues.items():
-        respx_mock.get(
+        respx2_mock.get(
             f"https://api.github.com/repos/org/repo/issues/{number}"
-        ).mock(return_value=httpx.Response(200, json=payload))
-        respx_mock.get(
+        ).mock(return_value=httpx2.Response(200, json=payload))
+        respx2_mock.get(
             f"https://api.github.com/repos/org/repo/issues/{number}/comments"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200, json=(comments or {}).get(number, [])
             )
         )
-        respx_mock.get(
+        respx2_mock.get(
             f"https://api.github.com/repos/org/repo/issues/{number}/events"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200, json=(events or {}).get(number, [])
             )
         )
-    # GraphQL: respx matches POST on path; respond per request body's `variables.number`.
+    # GraphQL: respx2 matches POST on path; respond per request body's `variables.number`.
     edits_map = edits or {n: _empty_edits_response() for n in issues}
 
-    def graphql_handler(request: httpx.Request) -> httpx.Response:
+    def graphql_handler(request: httpx2.Request) -> httpx2.Response:
         import json
         body = json.loads(request.content)
         number = int(body["variables"]["number"])
-        return httpx.Response(200, json=edits_map.get(number, _empty_edits_response()))
+        return httpx2.Response(200, json=edits_map.get(number, _empty_edits_response()))
 
-    respx_mock.post("https://api.github.com/graphql").mock(side_effect=graphql_handler)
+    respx2_mock.post("https://api.github.com/graphql").mock(side_effect=graphql_handler)
 
 
 def _patch_clone_and_report(
@@ -290,14 +290,14 @@ async def test_run_verify_mixed_hosts_exits_1(verify_config) -> None:
 @pytest.mark.asyncio
 async def test_run_verify_heterogeneous_scans_exits_1(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
     # Two issues, same repo, DIFFERENT results_dir markers — must fail.
     # Per design §14, this is treated as an infra failure (exit 1)
     # not a bad-args (exit 2), since the scheduler should react to it
     # the same way it reacts to clone or report-fetch failures.
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {
             42: _rest_issue(42, _issue_body(results_dir="A_VULNHUNT_RESULTS_x")),
             43: _rest_issue(43, _issue_body(results_dir="B_VULNHUNT_RESULTS_y", finding="VULN-002")),
@@ -324,26 +324,26 @@ async def test_run_verify_heterogeneous_scans_exits_1(
 @pytest.mark.asyncio
 async def test_run_verify_happy_path_fixed(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body())},
     )
     # Comment-post route: dispositions for FIXED post one comment, no reopen.
     posted: list[dict] = []
 
-    def capture_post(request: httpx.Request) -> httpx.Response:
+    def capture_post(request: httpx2.Request) -> httpx2.Response:
         import json
         posted.append(json.loads(request.content))
-        return httpx.Response(
+        return httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(side_effect=capture_post)
 
@@ -380,7 +380,7 @@ async def test_run_verify_happy_path_fixed(
 @pytest.mark.asyncio
 async def test_run_verify_body_tampered_posts_archival(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -396,7 +396,7 @@ async def test_run_verify_body_tampered_posts_archival(
     edited = "## Finding\n\nUSER EDITED THIS\n"
 
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, edited)},
         edits={
             42: {
@@ -434,15 +434,15 @@ async def test_run_verify_body_tampered_posts_archival(
 
     posted: list[dict] = []
 
-    def capture_post(request: httpx.Request) -> httpx.Response:
+    def capture_post(request: httpx2.Request) -> httpx2.Response:
         import json
         posted.append(json.loads(request.content))
-        return httpx.Response(
+        return httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(side_effect=capture_post)
 
@@ -483,7 +483,7 @@ async def test_run_verify_body_tampered_posts_archival(
 @pytest.mark.asyncio
 async def test_run_verify_preflight_pre_clones_cross_repo_url(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -497,7 +497,7 @@ async def test_run_verify_preflight_pre_clones_cross_repo_url(
     """
     # Issue #42 has a comment (added after close) citing an external repo.
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body())},
         events={
             42: [
@@ -521,13 +521,13 @@ async def test_run_verify_preflight_pre_clones_cross_repo_url(
         },
     )
 
-    def capture_post(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def capture_post(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(side_effect=capture_post)
 
@@ -600,7 +600,7 @@ async def test_run_verify_preflight_pre_clones_cross_repo_url(
 @pytest.mark.asyncio
 async def test_run_verify_preflight_failure_is_non_fatal(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -608,17 +608,17 @@ async def test_run_verify_preflight_failure_is_non_fatal(
     response, etc.), the run must still proceed and reach a verdict —
     the skill's R2 stays in place as the safety net."""
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body())},
     )
 
-    def capture_post(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def capture_post(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(side_effect=capture_post)
 
@@ -656,7 +656,7 @@ async def test_run_verify_preflight_failure_is_non_fatal(
 @pytest.mark.asyncio
 async def test_run_verify_preflight_unresolvable_hint_becomes_ignored(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -668,7 +668,7 @@ async def test_run_verify_preflight_unresolvable_hint_becomes_ignored(
     to point it at.
     """
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body())},
         events={
             42: [
@@ -692,10 +692,10 @@ async def test_run_verify_preflight_unresolvable_hint_becomes_ignored(
         },
     )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
@@ -1275,7 +1275,7 @@ async def test_preflight_cap_zero_disables_cross_repo_cloning(
 @pytest.mark.asyncio
 async def test_run_verify_all_open_issues_exits_1_with_list(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -1285,7 +1285,7 @@ async def test_run_verify_all_open_issues_exits_1_with_list(
     line naming all the skipped issues."""
     import logging
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {
             42: _rest_issue(42, _issue_body(), state="open"),
             43: _rest_issue(43, _issue_body(), state="open"),
@@ -1434,14 +1434,14 @@ class TestBuildPreflightText:
 @pytest.mark.asyncio
 async def test_run_verify_open_issue_exits_1(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Verifier reacts only to closures. An open issue aborts the run
     without any GitHub mutation."""
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body(), state="open")},
     )
     _patch_clone_and_report(monkeypatch, tmp_path)
@@ -1462,7 +1462,7 @@ async def test_run_verify_open_issue_exits_1(
 @pytest.mark.asyncio
 async def test_run_verify_mixed_open_and_closed_skips_open(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -1473,20 +1473,20 @@ async def test_run_verify_mixed_open_and_closed_skips_open(
     the user pastes every recently-touched issue URL on the command
     line and the agent figures out which ones are actionable."""
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {
             42: _rest_issue(42, _issue_body()),                           # closed → verified
             43: _rest_issue(43, _issue_body(), state="open"),             # skipped
         },
     )
 
-    def capture_post(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def capture_post(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(side_effect=capture_post)
     _patch_clone_and_report(monkeypatch, tmp_path)
@@ -1527,17 +1527,17 @@ async def test_run_verify_mixed_open_and_closed_skips_open(
 @pytest.mark.asyncio
 async def test_run_verify_no_post_does_not_mutate(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """Dry-run: agent runs the full pipeline but doesn't post comments
     or reopen."""
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body())},
     )
-    # No POST route registered — respx raises AllMockedAssertionError
+    # No POST route registered — respx2 raises AllMockedAssertionError
     # if anything tries to post. That's what we want here.
 
     _patch_clone_and_report(monkeypatch, tmp_path)
@@ -1570,7 +1570,7 @@ async def test_run_verify_no_post_does_not_mutate(
 @pytest.mark.asyncio
 async def test_run_verify_recovers_markers_when_body_erased(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1591,7 +1591,7 @@ async def test_run_verify_recovers_markers_when_body_erased(
     current = "SCOTT ERASED THE EVIDENCE"
 
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, current)},
         edits={
             42: {
@@ -1624,15 +1624,15 @@ async def test_run_verify_recovers_markers_when_body_erased(
 
     posted: list[dict] = []
 
-    def capture_post(request: httpx.Request) -> httpx.Response:
+    def capture_post(request: httpx2.Request) -> httpx2.Response:
         import json
         posted.append(json.loads(request.content))
-        return httpx.Response(
+        return httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
 
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(side_effect=capture_post)
 
@@ -1669,7 +1669,7 @@ async def test_run_verify_recovers_markers_when_body_erased(
 @pytest.mark.asyncio
 async def test_run_verify_post_failure_exits_1(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1678,13 +1678,13 @@ async def test_run_verify_post_failure_exits_1(
     disposition. The verifier did its job; the upstream scheduler
     still needs to know GitHub didn't get fully updated."""
     _mock_rest_calls(
-        respx_mock,
+        respx2_mock,
         {42: _rest_issue(42, _issue_body())},
     )
     # Simulate GitHub returning 500 on the comment POST.
-    respx_mock.post(
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
-    ).mock(return_value=httpx.Response(500, json={"message": "boom"}))
+    ).mock(return_value=httpx2.Response(500, json={"message": "boom"}))
 
     _patch_clone_and_report(monkeypatch, tmp_path)
     _patch_token_manager(monkeypatch)
@@ -1723,7 +1723,7 @@ async def test_run_verify_post_failure_exits_1(
 @pytest.mark.asyncio
 async def test_run_verify_audit_emits_started_and_completed_on_ok(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1733,11 +1733,11 @@ async def test_run_verify_audit_emits_started_and_completed_on_ok(
     from agent.audit import AuditPaths, AuditWriter
     from agent.repo_properties import RepoProperties
 
-    _mock_rest_calls(respx_mock, {42: _rest_issue(42, _issue_body())})
-    respx_mock.post(
+    _mock_rest_calls(respx2_mock, {42: _rest_issue(42, _issue_body())})
+    respx2_mock.post(
         "https://api.github.com/repos/org/repo/issues/42/comments"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             201,
             json={"id": 1, "html_url": "https://github.com/org/repo/issues/42#issuecomment-1", "body": "ok"},
         )
@@ -1787,7 +1787,7 @@ async def test_run_verify_audit_emits_started_and_completed_on_ok(
 @pytest.mark.asyncio
 async def test_run_verify_audit_emits_completed_on_clone_failure(
     verify_config,
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1799,7 +1799,7 @@ async def test_run_verify_audit_emits_completed_on_clone_failure(
     from agent.repo_properties import RepoProperties
     from agent.verify_resolve import ResolveError
 
-    _mock_rest_calls(respx_mock, {42: _rest_issue(42, _issue_body())})
+    _mock_rest_calls(respx2_mock, {42: _rest_issue(42, _issue_body())})
 
     def _boom(*a, **k):
         raise ResolveError("simulated clone failure")

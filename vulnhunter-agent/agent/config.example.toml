@@ -65,7 +65,7 @@ http_timeout_seconds = 30
 
 [tls]
 # Path to a custom CA bundle used when verifying the OAuth endpoint and
-# anything else httpx talks to. Leave blank to use system trust.
+# anything else httpx2 talks to. Leave blank to use system trust.
 ssl_cert_path = ""
 
 [sandbox]

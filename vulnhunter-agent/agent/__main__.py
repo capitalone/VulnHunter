@@ -48,7 +48,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import httpx
+import httpx2
 
 from . import audit as audit_mod
 from . import audit_extract
@@ -573,9 +573,9 @@ def _preflight_standalone_tokens(
             "X-GitHub-Api-Version": "2022-11-28",
         }
         try:
-            with httpx.Client(verify=verify, timeout=timeout_seconds) as client:
+            with httpx2.Client(verify=verify, timeout=timeout_seconds) as client:
                 resp = client.get(f"{api}/installation/repositories", headers=headers)
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             raise PreflightError(
                 f"preflight check for '{role}' token failed to reach "
                 f"{api}: {exc!s}"
@@ -599,7 +599,7 @@ def _preflight_standalone_tokens(
 _PAT_ON_APP_ENDPOINT_MARKER = "authenticate with an installation access token"
 
 
-def _is_pat_on_app_endpoint(resp: httpx.Response) -> bool:
+def _is_pat_on_app_endpoint(resp: httpx2.Response) -> bool:
     """Return True when GitHub's 403/401 is the App-endpoint-vs-PAT mismatch,
     not a real auth failure. The specific body signals the difference."""
     body = (resp.text or "").lower()
@@ -618,7 +618,7 @@ _PREFLIGHT_DIAGNOSTIC_HEADERS = (
 
 
 def _format_preflight_failure(
-    role: str, api: str, token: str, resp: httpx.Response
+    role: str, api: str, token: str, resp: httpx2.Response
 ) -> str:
     """Assemble a diagnostic error message from GitHub's actual response.
 

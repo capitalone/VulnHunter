@@ -20,8 +20,8 @@ Two modes:
   refreshes these files every 30s; this module just reads them on demand.
   There is intentionally NO in-agent cache — the broker is the cache.
 
-Callers should use ``BrokerTokenAuth`` (an ``httpx.Auth`` subclass) when
-constructing httpx clients, rather than capturing ``get_github_token``'s
+Callers should use ``BrokerTokenAuth`` (an ``httpx2.Auth`` subclass) when
+constructing httpx2 clients, rather than capturing ``get_github_token``'s
 return into a long-lived ``headers`` dict. The Auth class re-resolves the
 token on every outgoing request, so the no-cache contract holds at the
 request boundary — not just at the call-site boundary.
@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-import httpx
+import httpx2
 
 from .config import AgentConfig
 
@@ -64,20 +64,20 @@ def get_github_token(role: GitHubRole, config: AgentConfig) -> str:
     raise ValueError(f"unknown GitHub role: {role!r}")
 
 
-class BrokerTokenAuth(httpx.Auth):
+class BrokerTokenAuth(httpx2.Auth):
     """Per-request token resolution for the agent's GitHub API calls.
 
-    Hooks into httpx's ``auth_flow`` so that ``get_github_token`` runs on
+    Hooks into httpx2's ``auth_flow`` so that ``get_github_token`` runs on
     every outgoing request, not once per session. This makes the
     no-in-agent-cache contract (TOKEN-CLIENT-004) hold at the *request*
     boundary, not just at the function-call boundary — so a long-running
-    httpx.Client / AsyncClient that crosses the broker daemon's refresh
+    httpx2.Client / AsyncClient that crosses the broker daemon's refresh
     point picks up the new token transparently instead of 401'ing on the
     remaining requests.
 
-    Works for both ``httpx.Client`` (sync) and ``httpx.AsyncClient``
-    because ``httpx.Auth.auth_flow`` is a synchronous generator that
-    httpx invokes from either context.
+    Works for both ``httpx2.Client`` (sync) and ``httpx2.AsyncClient``
+    because ``httpx2.Auth.auth_flow`` is a synchronous generator that
+    httpx2 invokes from either context.
     """
 
     requires_request_body = False
@@ -87,7 +87,7 @@ class BrokerTokenAuth(httpx.Auth):
         self._role = role
         self._config = config
 
-    def auth_flow(self, request: httpx.Request):
+    def auth_flow(self, request: httpx2.Request):
         token = get_github_token(self._role, self._config)
         request.headers["Authorization"] = f"Bearer {token}"
         yield request

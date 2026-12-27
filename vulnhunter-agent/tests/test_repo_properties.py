@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent import repo_properties as rp_mod
 from agent.config import RepoPropertiesConfig
@@ -33,10 +33,10 @@ _PROP_MAP = {
 
 @pytest.fixture(autouse=True)
 def _stub_resolve_verify(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force verify=True to avoid a str-verify DeprecationWarning in respx tests.
+    """Force verify=True to avoid a str-verify DeprecationWarning in respx2 tests.
 
     Same pattern the issues-stage tests use — a configured CA-bundle path
-    makes ``resolve_verify`` return a string, which httpx now flags as
+    makes ``resolve_verify`` return a string, which httpx2 now flags as
     deprecated.
     """
     monkeypatch.setattr(rp_mod, "resolve_verify", lambda tls: True)
@@ -167,11 +167,11 @@ class TestFetchFromGitHub:
             repo_properties=RepoPropertiesConfig(github_property_map=_PROP_MAP),
         )
 
-    @respx.mock
+    @respx2.mock
     def test_happy_path(self, agent_config: Callable[..., Any]) -> None:
         cfg = self._cfg(agent_config)
-        respx.get("https://api.github.com/repos/o/r/properties/values").mock(
-            return_value=httpx.Response(
+        respx2.get("https://api.github.com/repos/o/r/properties/values").mock(
+            return_value=httpx2.Response(
                 200,
                 json=[
                     {"property_name": "appId", "value": "BASE"},
@@ -198,29 +198,29 @@ class TestFetchFromGitHub:
         )
         assert fetch_from_github("https://github.com/o/r", config=cfg) == RepoProperties()
 
-    @respx.mock
+    @respx2.mock
     def test_404_returns_blank(self, agent_config: Callable[..., Any]) -> None:
         cfg = self._cfg(agent_config)
-        respx.get("https://api.github.com/repos/o/r/properties/values").mock(
-            return_value=httpx.Response(404, json={"message": "Not Found"})
+        respx2.get("https://api.github.com/repos/o/r/properties/values").mock(
+            return_value=httpx2.Response(404, json={"message": "Not Found"})
         )
         assert fetch_from_github("https://github.com/o/r", config=cfg) == RepoProperties()
 
-    @respx.mock
+    @respx2.mock
     def test_401_returns_blank(self, agent_config: Callable[..., Any]) -> None:
         cfg = self._cfg(agent_config)
-        respx.get("https://api.github.com/repos/o/r/properties/values").mock(
-            return_value=httpx.Response(401, json={"message": "Bad credentials"})
+        respx2.get("https://api.github.com/repos/o/r/properties/values").mock(
+            return_value=httpx2.Response(401, json={"message": "Bad credentials"})
         )
         assert fetch_from_github("https://github.com/o/r", config=cfg) == RepoProperties()
 
-    @respx.mock
+    @respx2.mock
     def test_network_error_returns_blank(
         self, agent_config: Callable[..., Any]
     ) -> None:
         cfg = self._cfg(agent_config)
-        respx.get("https://api.github.com/repos/o/r/properties/values").mock(
-            side_effect=httpx.ConnectError("connection refused")
+        respx2.get("https://api.github.com/repos/o/r/properties/values").mock(
+            side_effect=httpx2.ConnectError("connection refused")
         )
         assert fetch_from_github("https://github.com/o/r", config=cfg) == RepoProperties()
 

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent import issues_fetch as fetch_mod
 from agent.config import AgentConfig, GitHubConfig, IssuesConfig
@@ -71,10 +71,10 @@ def _issue(n: int, *, is_pr: bool = False, body: str = "", labels: list[str] | N
 
 
 class TestFetchOpenIssues:
-    @respx.mock
+    @respx2.mock
     def test_single_page(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(200, json=[_issue(1), _issue(2)])
+        respx2.get("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(200, json=[_issue(1), _issue(2)])
         )
         out = fetch_open_issues_with_label(
             "https://github.com/o/r",
@@ -83,10 +83,10 @@ class TestFetchOpenIssues:
         )
         assert [i.number for i in out] == [1, 2]
 
-    @respx.mock
+    @respx2.mock
     def test_filters_out_pull_requests(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(
+        respx2.get("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(
                 200, json=[_issue(1), _issue(2, is_pr=True), _issue(3)]
             )
         )
@@ -97,15 +97,15 @@ class TestFetchOpenIssues:
         )
         assert [i.number for i in out] == [1, 3]
 
-    @respx.mock
+    @respx2.mock
     def test_pagination_stops_on_short_page(self) -> None:
         # Page 1 returns a full page (100), page 2 returns short → stop.
         page1 = [_issue(n) for n in range(1, 101)]
         page2 = [_issue(101), _issue(102)]
-        route = respx.get("https://api.github.com/repos/o/r/issues").mock(
+        route = respx2.get("https://api.github.com/repos/o/r/issues").mock(
             side_effect=[
-                httpx.Response(200, json=page1),
-                httpx.Response(200, json=page2),
+                httpx2.Response(200, json=page1),
+                httpx2.Response(200, json=page2),
             ]
         )
         out = fetch_open_issues_with_label(
@@ -116,10 +116,10 @@ class TestFetchOpenIssues:
         assert len(out) == 102
         assert route.call_count == 2
 
-    @respx.mock
+    @respx2.mock
     def test_hits_max_cap(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(
+        respx2.get("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(
                 200, json=[_issue(n) for n in range(1, 101)]
             )
         )
@@ -130,10 +130,10 @@ class TestFetchOpenIssues:
                 config=_cfg(issues_overrides={"max_open_issues": 10}),
             )
 
-    @respx.mock
+    @respx2.mock
     def test_non_200_raises(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(403, text="forbidden")
+        respx2.get("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(403, text="forbidden")
         )
         with pytest.raises(IssuesFetchError, match="403"):
             fetch_open_issues_with_label(
@@ -142,18 +142,18 @@ class TestFetchOpenIssues:
                 config=_cfg(),
             )
 
-    @respx.mock
+    @respx2.mock
     def test_5xx_retries_then_succeeds(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Single retry on 5xx — no real sleep in tests.
         monkeypatch.setattr(fetch_mod.time, "sleep", lambda s: None)
-        route = respx.get(
+        route = respx2.get(
             "https://api.github.com/repos/o/r/issues"
         ).mock(
             side_effect=[
-                httpx.Response(503, text="busy"),
-                httpx.Response(200, json=[_issue(1)]),
+                httpx2.Response(503, text="busy"),
+                httpx2.Response(200, json=[_issue(1)]),
             ]
         )
         out = fetch_open_issues_with_label(
@@ -164,13 +164,13 @@ class TestFetchOpenIssues:
         assert [i.number for i in out] == [1]
         assert route.call_count == 2
 
-    @respx.mock
+    @respx2.mock
     def test_5xx_persistent_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(fetch_mod.time, "sleep", lambda s: None)
-        respx.get("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(503, text="still busy")
+        respx2.get("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(503, text="still busy")
         )
         with pytest.raises(IssuesFetchError, match="503"):
             fetch_open_issues_with_label(

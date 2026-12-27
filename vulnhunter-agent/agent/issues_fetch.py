@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
+import httpx2
 
 from ._github import api_base, parse_owner_repo
 from .auth import resolve_verify
@@ -82,7 +82,7 @@ def fetch_open_issues_with_label(
     page = 1
     per_page = 100
 
-    with httpx.Client(
+    with httpx2.Client(
         verify=verify,
         timeout=issues_cfg.request_timeout_seconds,
         headers=headers,
@@ -130,7 +130,7 @@ def fetch_open_issues_with_label(
 
 
 def _get_with_retry(
-    client: httpx.Client,
+    client: httpx2.Client,
     url: str,
     *,
     params: dict[str, Any],
@@ -139,7 +139,7 @@ def _get_with_retry(
     name: str,
     page: int,
     log_retries: bool = False,
-) -> httpx.Response:
+) -> httpx2.Response:
     """GET with one transient-error retry. Raises IssuesFetchError on
     final non-200."""
     for attempt in range(2):

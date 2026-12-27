@@ -10,15 +10,18 @@ requires-python = ">=3.12"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 dependencies = [
-    "claude-agent-sdk",
-    "httpx",
+    "claude-agent-sdk>=0.2.205",
+    "httpx2>=2.18.2",
     "jsonschema>=4.18",
     "tenacity",
     "certifi",
+    # Security floors for packages pulled in through the SDK's MCP dependency.
+    "python-multipart>=0.0.37",
+    "starlette>=1.11.2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "pytest-asyncio", "syrupy", "respx", "hypothesis", "anyio"]
+dev = ["pytest", "pytest-cov", "pytest-asyncio", "syrupy", "respx2>=2.0.0", "hypothesis", "anyio"]
 
 [project.urls]
 homepage = "https://github.com/capitalone/vulnhunter"

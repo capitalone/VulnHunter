@@ -9,7 +9,7 @@ so multiple scans coexist), commits, and pushes.
 If ``destination_repo`` does not exist yet, we create it via the GitHub
 REST API as a private repo (auto-initialised so the configured branch
 already exists when we go to clone). No external CLI (``gh``, etc.) is
-required — ``httpx`` is already a dependency.
+required — ``httpx2`` is already a dependency.
 
 Authentication uses the ``reports`` identity via ``get_github_token``
 (broker file when ``broker_token_dir`` is set, ``[github].reports_token``
@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 
 from ._github import GitHubURLError, api_base, extract_timestamp, parse_owner_repo
 from ._url import inject_token, redact
@@ -81,7 +81,7 @@ def ensure_destination_repo(
     }
     verify = resolve_verify(config.tls)
 
-    with httpx.Client(
+    with httpx2.Client(
         verify=verify,
         timeout=timeout_seconds,
         headers=headers,

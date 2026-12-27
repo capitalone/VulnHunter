@@ -6,9 +6,9 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent import publish as publish_mod
 from agent._github import api_base
@@ -152,102 +152,102 @@ def _stub_resolve_verify(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestEnsureDestinationRepo:
-    @respx.mock
+    @respx2.mock
     def test_get_200_returns_false(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={"id": 1})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={"id": 1})
         )
         out = ensure_destination_repo(_publish_cfg(), cfg())
         assert out is False
 
-    @respx.mock
+    @respx2.mock
     def test_get_404_then_org_create_returns_true(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.get("https://api.github.com/users/owner").mock(
-            return_value=httpx.Response(200, json={"type": "Organization"})
+        respx2.get("https://api.github.com/users/owner").mock(
+            return_value=httpx2.Response(200, json={"type": "Organization"})
         )
-        create = respx.post("https://api.github.com/orgs/owner/repos").mock(
-            return_value=httpx.Response(201, json={"id": 99})
+        create = respx2.post("https://api.github.com/orgs/owner/repos").mock(
+            return_value=httpx2.Response(201, json={"id": 99})
         )
         out = ensure_destination_repo(_publish_cfg(), cfg())
         assert out is True
-        # httpx serializes JSON without inter-key whitespace; assert against
+        # httpx2 serializes JSON without inter-key whitespace; assert against
         # the parsed form so we don't pin the exact byte layout.
         import json as _json
         body = _json.loads(create.calls.last.request.read())
         assert body["private"] is True
         assert body["auto_init"] is True
 
-    @respx.mock
+    @respx2.mock
     def test_get_404_then_user_self_returns_true(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.get("https://api.github.com/users/owner").mock(
-            return_value=httpx.Response(200, json={"type": "User"})
+        respx2.get("https://api.github.com/users/owner").mock(
+            return_value=httpx2.Response(200, json={"type": "User"})
         )
-        respx.get("https://api.github.com/user").mock(
-            return_value=httpx.Response(200, json={"login": "owner"})
+        respx2.get("https://api.github.com/user").mock(
+            return_value=httpx2.Response(200, json={"login": "owner"})
         )
-        respx.post("https://api.github.com/user/repos").mock(
-            return_value=httpx.Response(201, json={"id": 100})
+        respx2.post("https://api.github.com/user/repos").mock(
+            return_value=httpx2.Response(201, json={"id": 100})
         )
         out = ensure_destination_repo(_publish_cfg(), cfg())
         assert out is True
 
-    @respx.mock
+    @respx2.mock
     def test_user_namespace_token_mismatch_raises(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.get("https://api.github.com/users/owner").mock(
-            return_value=httpx.Response(200, json={"type": "User"})
+        respx2.get("https://api.github.com/users/owner").mock(
+            return_value=httpx2.Response(200, json={"type": "User"})
         )
-        respx.get("https://api.github.com/user").mock(
-            return_value=httpx.Response(200, json={"login": "someone-else"})
+        respx2.get("https://api.github.com/user").mock(
+            return_value=httpx2.Response(200, json={"login": "someone-else"})
         )
         with pytest.raises(PublishError, match="user namespace"):
             ensure_destination_repo(_publish_cfg(), cfg())
 
-    @respx.mock
+    @respx2.mock
     def test_get_5xx_raises(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(500, text="boom")
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(500, text="boom")
         )
         with pytest.raises(PublishError, match="500"):
             ensure_destination_repo(_publish_cfg(), cfg())
 
-    @respx.mock
+    @respx2.mock
     def test_owner_lookup_404_raises(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.get("https://api.github.com/users/owner").mock(
-            return_value=httpx.Response(404, text="Not Found")
+        respx2.get("https://api.github.com/users/owner").mock(
+            return_value=httpx2.Response(404, text="Not Found")
         )
         with pytest.raises(PublishError, match="not found"):
             ensure_destination_repo(_publish_cfg(), cfg())
 
-    @respx.mock
+    @respx2.mock
     def test_create_non_201_raises(self) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.get("https://api.github.com/users/owner").mock(
-            return_value=httpx.Response(200, json={"type": "Organization"})
+        respx2.get("https://api.github.com/users/owner").mock(
+            return_value=httpx2.Response(200, json={"type": "Organization"})
         )
-        respx.post("https://api.github.com/orgs/owner/repos").mock(
-            return_value=httpx.Response(422, text="validation failed")
+        respx2.post("https://api.github.com/orgs/owner/repos").mock(
+            return_value=httpx2.Response(422, text="validation failed")
         )
         with pytest.raises(PublishError, match="422"):
             ensure_destination_repo(_publish_cfg(), cfg())
 
-    @respx.mock
+    @respx2.mock
     def test_authorization_header_sent(self) -> None:
-        route = respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        route = respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         ensure_destination_repo(_publish_cfg(), cfg(reports_token="ghp_test"))
         headers = route.calls.last.request.headers
@@ -258,12 +258,12 @@ class TestEnsureDestinationRepo:
         with pytest.raises(PublishError, match="reports_token"):
             ensure_destination_repo(_publish_cfg(), cfg(reports_token=""))
 
-    @respx.mock
+    @respx2.mock
     def test_verify_param_honored(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # When ssl_cert_path is set, resolve_verify should return that path,
-        # which httpx then uses; we just verify resolve_verify gets the cfg.
+        # which httpx2 then uses; we just verify resolve_verify gets the cfg.
         seen: list[TLSConfig] = []
 
         def fake_resolve(tls: TLSConfig) -> str | bool:
@@ -271,8 +271,8 @@ class TestEnsureDestinationRepo:
             return True
 
         monkeypatch.setattr(publish_mod, "resolve_verify", fake_resolve)
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         tls = TLSConfig("/etc/ssl/test-bundle.pem")
         ensure_destination_repo(_publish_cfg(), cfg(tls=tls))
@@ -345,14 +345,14 @@ class TestPublishResults:
                 source_commit_hash=self.COMMIT,
             )
 
-    @respx.mock
+    @respx2.mock
     def test_happy_path_orders_subprocess_calls(
         self,
         results_dir: Path,
         captured_run: list[dict[str, Any]],
     ) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         sha = publish_results(
             results_dir,
@@ -386,14 +386,14 @@ class TestPublishResults:
             == f"source-org/source-repo/2026-01-01-141824/{self.COMMIT}/{results_dir.name}"
         )
 
-    @respx.mock
+    @respx2.mock
     def test_unknown_commit_hash_lands_under_unknown_segment(
         self,
         results_dir: Path,
         captured_run: list[dict[str, Any]],
     ) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         publish_results(
             results_dir,
@@ -408,7 +408,7 @@ class TestPublishResults:
             == f"source-org/source-repo/2026-01-01-141824/unknown/{results_dir.name}"
         )
 
-    @respx.mock
+    @respx2.mock
     def test_results_dir_without_timestamp_lands_under_unknown_segment(
         self,
         tmp_path: Path,
@@ -419,8 +419,8 @@ class TestPublishResults:
         rd = tmp_path / "weirdly_named_results_dir"
         rd.mkdir()
         (rd / "report.md").write_text("findings\n")
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         publish_results(
             rd,
@@ -435,7 +435,7 @@ class TestPublishResults:
             == f"source-org/source-repo/unknown/{self.COMMIT}/{rd.name}"
         )
 
-    @respx.mock
+    @respx2.mock
     def test_branch_missing_creates_with_set_upstream(
         self,
         results_dir: Path,
@@ -446,8 +446,8 @@ class TestPublishResults:
         non-zero, we skip the reset, and the push uses --set-upstream so
         the branch comes into existence on the remote.
         """
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         calls: list[list[str]] = []
 
@@ -478,14 +478,14 @@ class TestPublishResults:
         push = next(c for c in calls if c[:2] == ["git", "push"])
         assert "--set-upstream" in push
 
-    @respx.mock
+    @respx2.mock
     def test_empty_status_raises_no_changes(
         self,
         results_dir: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         def fake_run(cmd: list[str], **kwargs: Any) -> _FakeCompleted:
             if cmd[:2] == ["git", "status"]:
@@ -502,14 +502,14 @@ class TestPublishResults:
                 source_commit_hash=self.COMMIT,
             )
 
-    @respx.mock
+    @respx2.mock
     def test_author_env_vars_set(
         self,
         results_dir: Path,
         captured_run: list[dict[str, Any]],
     ) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         publish_results(
             results_dir,
@@ -525,14 +525,14 @@ class TestPublishResults:
         assert env["GIT_COMMITTER_NAME"] == "Test Bot"
         assert env["GIT_COMMITTER_EMAIL"] == "t@x.com"
 
-    @respx.mock
+    @respx2.mock
     def test_temp_workdir_cleaned_up_on_failure(
         self,
         results_dir: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
         seen_workdirs: list[Path] = []
 
@@ -558,14 +558,14 @@ class TestPublishResults:
         # The temp workdir must no longer exist after cleanup.
         assert not seen_workdirs[0].exists()
 
-    @respx.mock
+    @respx2.mock
     def test_token_redacted_in_failure_message(
         self,
         results_dir: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        respx.get("https://api.github.com/repos/owner/name").mock(
-            return_value=httpx.Response(200, json={})
+        respx2.get("https://api.github.com/repos/owner/name").mock(
+            return_value=httpx2.Response(200, json={})
         )
 
         def fake_run(cmd: list[str], **kwargs: Any) -> _FakeCompleted:

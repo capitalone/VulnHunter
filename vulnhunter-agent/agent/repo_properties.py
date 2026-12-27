@@ -31,7 +31,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
+import httpx2
 
 from ._github import api_base, parse_owner_repo
 from .auth import resolve_verify
@@ -134,14 +134,14 @@ def fetch_from_github(
     verify = resolve_verify(config.tls)
 
     try:
-        with httpx.Client(
+        with httpx2.Client(
             verify=verify,
             timeout=timeout_seconds,
             headers=headers,
             auth=BrokerTokenAuth("scan", config),
         ) as client:
             resp = client.get(url)
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         logger.warning(
             "GitHub properties fetch failed for %s/%s: %s (fields blank)",
             owner,
