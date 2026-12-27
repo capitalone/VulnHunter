@@ -64,6 +64,30 @@ def _derive_repo_name(repo_url: str) -> str:
     return last or "repo"
 
 
+def _unscrubbed_marker(target: Path) -> Path:
+    """Path of the file that says ``target``'s .git/config may hold a token.
+
+    It is written before a token-bearing clone and removed once the token is
+    scrubbed or the checkout is gone, so it also survives a killed process.
+    """
+    return target.with_name(f".{target.name}.token-not-scrubbed")
+
+
+def _discard_clone(target: Path) -> bool:
+    """Delete a clone that must not be used. Returns False, and logs, if the
+    directory is still there; its marker is then kept to block reuse."""
+    shutil.rmtree(target, ignore_errors=True)
+    if target.exists():
+        logger.error(
+            "Could not delete %s. Its .git/config may contain credentials; "
+            "delete it by hand.",
+            target,
+        )
+        return False
+    _unscrubbed_marker(target).unlink(missing_ok=True)
+    return True
+
+
 def shallow_clone(
     repo_url: str,
     clone_base_dir: str | os.PathLike[str],
@@ -93,17 +117,31 @@ def shallow_clone(
     injected, ``_SCRUB_RESERVE_SECONDS`` of it are kept back from the clone
     for the scrub that follows. Raises ``CloneDeadlineError``, without
     starting git, if no time is left for the clone.
+
+    A checkout whose token could not be scrubbed, and could not be deleted
+    either, is never reused: ``RuntimeError`` is raised until it is deleted by
+    hand (or ``re_clone=True`` removes it).
     """
     base = Path(clone_base_dir).expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
     target = base / _derive_repo_name(repo_url)
+    marker = _unscrubbed_marker(target)
 
     if target.exists():
         if not re_clone:
+            if marker.exists():
+                raise RuntimeError(
+                    f"refusing to reuse {target}: its .git/config may contain "
+                    "a token that was never removed. Delete the directory, "
+                    "then retry."
+                )
             logger.info("Reusing existing clone: %s", target)
             return target
         logger.info("Removing existing clone (re-clone requested): %s", target)
         shutil.rmtree(target)
+
+    # No checkout here any more, so a marker left from one is out of date.
+    marker.unlink(missing_ok=True)
 
     logger.info("Cloning %s -> %s", redact(repo_url), target)
     # GIT_TERMINAL_PROMPT=0 makes git fail instead of hanging on a tty
@@ -140,6 +178,12 @@ def shallow_clone(
             )
         clone_timeout = min(clone_timeout, time_left)
 
+    if effective_url != repo_url:
+        try:
+            marker.touch()
+        except OSError as exc:
+            raise RuntimeError(f"cannot write {marker}: {exc}") from exc
+
     try:
         # nosec B603 — argv is statically constructed ("clone --progress
         # --depth 1 --"); effective_url comes from the agent's own URL
@@ -152,15 +196,13 @@ def shallow_clone(
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        _discard_clone(target)
         raise RuntimeError(
             f"git clone timed out after {clone_timeout:g}s: {redact(repo_url)}"
         ) from exc
 
     if result.returncode != 0:
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        _discard_clone(target)
         raise RuntimeError(
             f"git clone failed (exit {result.returncode}) for {redact(repo_url)}; "
             "see git output above"
@@ -168,6 +210,7 @@ def shallow_clone(
 
     if effective_url != repo_url:
         _scrub_origin_url(target, repo_url, env=env, deadline=deadline)
+        marker.unlink(missing_ok=True)
 
     logger.info("Clone complete: %s", target)
     return target
@@ -189,7 +232,8 @@ def _scrub_origin_url(
     ever do against this repo.
 
     If the URL can't be rewritten (git fails or times out), the clone is
-    deleted and ``RuntimeError`` raised, so no token is left on disk.
+    deleted and ``RuntimeError`` raised. The error says so if the deletion
+    failed too.
     """
     timeout: float = _SCRUB_TIMEOUT_SECONDS
     if deadline is not None:
@@ -215,16 +259,16 @@ def _scrub_origin_url(
             return
         failure = f"exit {scrub.returncode}: {redact(scrub.stderr.strip())}"
 
-    shutil.rmtree(target, ignore_errors=True)
-    if target.exists():
-        logger.error(
-            "Could not delete %s. Treat its .git/config as containing "
-            "credentials.",
-            target,
+    if _discard_clone(target):
+        outcome = f"deleted the clone of {redact(repo_url)}"
+    else:
+        outcome = (
+            f"could not delete {target}, which may still contain the token; "
+            "delete it by hand"
         )
     raise RuntimeError(
         f"could not remove the token from the origin remote ({failure}); "
-        f"deleted the clone of {redact(repo_url)}"
+        f"{outcome}"
     )
 
 

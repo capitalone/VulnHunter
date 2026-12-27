@@ -336,12 +336,15 @@ def local_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
          "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "c"],
         check=True,
     )
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{origin.as_uri()}.insteadOf")
     monkeypatch.setenv(
         "GIT_CONFIG_VALUE_0",
         f"https://x-access-token:{_TOKEN}@github.com/org/myrepo",
     )
+    # The same repository without a token.
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", f"url.{origin.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", _URL)
 
 
 def _git_that(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_remote: str) -> None:
@@ -418,3 +421,74 @@ class TestPostCloneScrub:
 
         assert _TOKEN not in str(exc.value)
         assert not (tmp_path / "clones" / "myrepo").exists()
+
+    def test_checkout_that_cannot_be_deleted_is_never_reused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        target = tmp_path / "clones" / "myrepo"
+        with monkeypatch.context() as broken:
+            _git_that(tmp_path, broken, "exit 1")
+            broken.setattr(clone_mod.shutil, "rmtree", lambda *a, **k: None)
+            with pytest.raises(RuntimeError, match="could not delete") as exc:
+                _clone_with_token(tmp_path)
+
+        assert "deleted the clone" not in str(exc.value)
+        assert "Could not delete" in caplog.text
+        assert _TOKEN in (target / ".git" / "config").read_text()
+        # Later attempts, with or without a token, do not hand it out.
+        with pytest.raises(RuntimeError, match="refusing to reuse"):
+            _clone_with_token(tmp_path)
+        with pytest.raises(RuntimeError, match="refusing to reuse"):
+            shallow_clone(_URL, tmp_path / "clones")
+
+        shutil.rmtree(target)  # by hand, as the error asks
+        assert _clone_with_token(tmp_path) == target
+        assert _TOKEN not in (target / ".git" / "config").read_text()
+        assert _clone_with_token(tmp_path) == target  # reusable again
+
+    def test_re_clone_replaces_an_unscrubbed_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as broken:
+            _git_that(tmp_path, broken, "exit 1")
+            broken.setattr(clone_mod.shutil, "rmtree", lambda *a, **k: None)
+            with pytest.raises(RuntimeError):
+                _clone_with_token(tmp_path)
+
+        target = _clone_with_token(tmp_path, re_clone=True)
+
+        assert _TOKEN not in (target / ".git" / "config").read_text()
+        assert _clone_with_token(tmp_path) == target
+
+    def test_interrupted_clone_is_not_reused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The process stops between ``git clone`` and the scrub."""
+
+        def killed(*args: Any, **kwargs: Any) -> None:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as broken:
+            broken.setattr(clone_mod, "_scrub_origin_url", killed)
+            with pytest.raises(KeyboardInterrupt):
+                _clone_with_token(tmp_path)
+
+        with pytest.raises(RuntimeError, match="refusing to reuse"):
+            _clone_with_token(tmp_path)
+
+    def test_old_marker_does_not_block_a_later_tokenless_clone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as broken:
+            _git_that(tmp_path, broken, "exit 1")
+            broken.setattr(clone_mod.shutil, "rmtree", lambda *a, **k: None)
+            with pytest.raises(RuntimeError):
+                _clone_with_token(tmp_path)
+        shutil.rmtree(tmp_path / "clones" / "myrepo")
+
+        target = shallow_clone(_URL, tmp_path / "clones")
+
+        assert shallow_clone(_URL, tmp_path / "clones") == target
