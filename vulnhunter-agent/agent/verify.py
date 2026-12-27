@@ -1051,7 +1051,7 @@ def _process_clone_request(
                 hint,
             )
             continue
-        identity = repo_identity(url)
+        identity = repo_identity(url, case_insensitive_hosts=(github_host,))
         outcome = seen.get(identity)
         if outcome == "ok":
             # Already cloned under another spelling: nothing to do.
@@ -1074,7 +1074,7 @@ def _process_clone_request(
             continue
         attempts += 1
         try:
-            clone_root = additional_repos_dir / _sanitize_clone_subdir(hint)
+            clone_root = additional_repos_dir / _clone_subdir(hint, identity)
             local = clone_additional_repo(
                 url,
                 clone_root,
@@ -1113,11 +1113,26 @@ def _process_clone_request(
         )
 
 
-def _sanitize_clone_subdir(hint: str) -> str:
-    """Build a filesystem-safe subdirectory name from a repo_hint.
+def _clone_subdir(hint: str, identity: str) -> str:
+    """Name the checkout folder for one repository identity.
 
-    The hint may be a URL, an alias key, or a path-like string. We
-    only need a stable, collision-free local name;
+    The readable part comes from the hint; the suffix is a SHA-256 prefix of
+    the identity, so two identities never share a folder. The suffix is
+    lowercase hex, so identities that differ only in case (``Org/Repo`` and
+    ``org/repo`` on a self-hosted forge) still get folders that differ on a
+    case-insensitive filesystem, and two long hints cut at the same 80
+    characters still differ.
+    """
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"{_sanitize_clone_subdir(hint)}-{digest}"
+
+
+def _sanitize_clone_subdir(hint: str) -> str:
+    """Build a filesystem-safe, readable folder name from a repo_hint.
+
+    The hint may be a URL, an alias key, or a path-like string. The name
+    is not unique on its own (case and truncation can collide);
+    ``_clone_subdir`` adds the identity hash that makes it unique.
     ``clone_additional_repo`` re-derives the actual clone directory
     from the URL.
 
