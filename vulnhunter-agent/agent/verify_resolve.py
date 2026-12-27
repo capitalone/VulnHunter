@@ -86,6 +86,10 @@ def repo_identity(url: str, case_insensitive_hosts: Iterable[str] = ()) -> str:
       case-insensitively: ``github.com`` and ``case_insensitive_hosts``
       (the configured GitHub host). A self-hosted forge may serve
       ``Org/Repo`` and ``org/repo`` as two repositories.
+
+    An IPv6 host keeps its brackets (``[2001:db8::1]:8443``). ``urlparse``
+    drops them, and without them ``[2001:db8::1]:8443`` and
+    ``[2001:db8::1:8443]`` would format to the same key.
     """
     cleaned = url.strip()
     port: int | None = None
@@ -114,6 +118,8 @@ def repo_identity(url: str, case_insensitive_hosts: Iterable[str] = ()) -> str:
         # working one, so it is withdrawn from ignored_hints when that clones.
         path = path.lower()
         port = None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     authority = f"{host}:{port}" if port is not None else host
     return f"{authority}/{path}"
 

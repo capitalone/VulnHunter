@@ -90,6 +90,17 @@ def test_repo_identity_ignores_the_port_on_github_hosts(url: str, hosts: tuple[s
     assert repo_identity(url, case_insensitive_hosts=hosts) == f"{host}/acme/shared-lib"
 
 
+def test_repo_identity_keeps_ipv6_brackets_so_host_and_port_stay_apart() -> None:
+    # urlparse drops the brackets, so without them "[2001:db8::1]:8443" (port
+    # 8443) and "[2001:db8::1:8443]" (no port) would format to the same key.
+    with_port = repo_identity("https://[2001:db8::1]:8443/org/repo")
+    longer_host = repo_identity("https://[2001:db8::1:8443]/org/repo")
+    assert with_port == "[2001:db8::1]:8443/org/repo"
+    assert longer_host == "[2001:db8::1:8443]/org/repo"
+    assert with_port != longer_host
+    assert repo_identity("https://[2001:DB8::1]:443/org/repo") == "[2001:db8::1]/org/repo"
+
+
 def test_repo_identity_distinguishes_repos_and_hosts() -> None:
     assert repo_identity("https://github.com/org/a") != repo_identity(
         "https://github.com/org/b"
