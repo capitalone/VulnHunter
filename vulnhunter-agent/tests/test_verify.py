@@ -18,12 +18,16 @@ is the integration glue.
 from __future__ import annotations
 
 import dataclasses
+import logging
+import subprocess
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from agent import clone as clone_module
 from agent import verify as verify_module
 from agent._github_verify import IssueComment, IssueEvent
 from agent.verify_runner import OutputKind, VerifySessionResult
@@ -1240,22 +1244,21 @@ def test_process_clone_request_clone_timeout_shrinks_to_time_left(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A single clone must not run past the phase deadline: each clone's
-    timeout is the smaller of ``timeout_seconds`` and the time left
-    (rounded up to whole seconds), so the phase is bounded by the deadline
-    rather than by the deadline plus one full clone timeout."""
+    """A single clone must not run past the phase deadline: ``git clone`` gets
+    the smaller of ``timeout_seconds`` and the time left, not rounded up.
+    Runs the real clone helpers; only ``subprocess.run`` is faked."""
     clock = _FakeClock()
     monkeypatch.setattr(verify_module.time, "monotonic", clock)
-    timeouts: list[int] = []
+    timeouts: list[float] = []
 
-    def fake_clone(url, clone_root, **kwargs):
-        timeouts.append(kwargs["timeout_seconds"])
+    def fake_run(cmd, **kwargs):
+        timeouts.append(kwargs["timeout"])
         clock.now += 250.5
-        p = Path(clone_root)
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
     state = verify_module._RunState()
     verify_module._process_clone_request(
         {
@@ -1264,7 +1267,7 @@ def test_process_clone_request_clone_timeout_shrinks_to_time_left(
             ]
         },
         state=state,
-        github_token="x",
+        github_token="",
         github_host="github.com",
         timeout_seconds=300,
         additional_repos_dir=tmp_path / "additional_repos",
@@ -1274,8 +1277,55 @@ def test_process_clone_request_clone_timeout_shrinks_to_time_left(
     )
 
     # 600s left -> full 300; 349.5 left -> 300; 99.0 left -> 99; then expired.
-    assert timeouts == [300, 300, 99]
+    assert timeouts == [300, 300, 99.0]
     assert state.ignored_hints == {"https://github.com/org/repo-3"}
+
+
+def test_process_clone_request_no_time_to_scrub_skips_without_an_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A token clone is not started when only the scrub reserve is left. The
+    skip is a deadline skip (not a clone failure) and spends no attempt, so a
+    later token-less reference can still use the last seconds."""
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    cloned: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        cloned.append(cmd[-2])
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
+    state = verify_module._RunState()
+    with caplog.at_level(logging.WARNING, logger="agent.verify"):
+        verify_module._process_clone_request(
+            {
+                "requested_sources": [
+                    {"repo_hint": "https://github.com/org/private"},
+                    {"repo_hint": "https://github.com/other/public"},
+                ]
+            },
+            state=state,
+            github_token="ghp_secret",
+            github_host="github.com",
+            timeout_seconds=300,
+            additional_repos_dir=tmp_path / "additional_repos",
+            aliases={},
+            allowed_hosts=("github.com",),
+            allowed_token_path_prefixes=("org",),
+            max_additional_repos=1,
+            clone_phase_deadline_seconds=5,
+        )
+
+    assert cloned == ["https://github.com/other/public"]
+    assert state.ignored_hints == {"https://github.com/org/private"}
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("deadline reached" in m and "skipped 1 " in m for m in msgs)
+    assert not any("clone failed" in m for m in msgs)
 
 
 @pytest.mark.asyncio
@@ -1285,9 +1335,8 @@ async def test_preflight_passes_configured_clone_phase_deadline(
     verify_config,
 ) -> None:
     """``config.verify.clone_phase_deadline_seconds`` is what reaches the
-    clone loop: with a 10s deadline and a 300s per-clone timeout, each clone
-    is given at most 10s. (Real clock here: the fakes take no time, so the
-    time left rounds up to the full 10s.)"""
+    clone helper: with a 10s deadline, each clone is handed a deadline at most
+    10s away."""
     from agent import verify_refs as refs_mod
 
     config = dataclasses.replace(
@@ -1307,10 +1356,10 @@ async def test_preflight_passes_configured_clone_phase_deadline(
             ]
         }
 
-    timeouts: list[int] = []
+    deadlines: list[float] = []
 
     def fake_clone(url, clone_root, **kwargs):
-        timeouts.append(kwargs["timeout_seconds"])
+        deadlines.append(kwargs["deadline"])
         p = Path(clone_root)
         p.mkdir(parents=True, exist_ok=True)
         return p
@@ -1331,7 +1380,8 @@ async def test_preflight_passes_configured_clone_phase_deadline(
         run_dir=tmp_path,
     )
 
-    assert timeouts == [10, 10]
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert 0 < deadlines[0] - time.monotonic() <= 10
     assert len(state.additional_repos) == 2
 
 

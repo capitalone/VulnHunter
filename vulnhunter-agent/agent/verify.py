@@ -36,7 +36,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -71,6 +70,7 @@ from .verify_post import (
     post_disposition,
 )
 from .verify_refs import extract_cross_repo_references
+from .clone import CloneDeadlineError
 from .verify_resolve import (
     ResolveError,
     authorized_token_path_prefixes,
@@ -1033,10 +1033,11 @@ def _process_clone_request(
     the skill the verifier had no local access to them.
 
     The cap alone still allows ``max_additional_repos`` x ``timeout_seconds``
-    of cloning. ``clone_phase_deadline_seconds`` bounds the whole phase: each
-    clone gets at most the time left before the deadline, and once it has
-    passed, remaining references are handled like those past the cap (not
-    cloned, every spelling recorded in ``state.ignored_hints``).
+    of cloning. ``clone_phase_deadline_seconds`` bounds the whole phase: the
+    deadline is passed to every clone, where it limits both ``git clone`` and
+    the token scrub after it (see ``shallow_clone``). References there is no
+    time left to clone are handled like those past the cap (not cloned, every
+    spelling recorded in ``state.ignored_hints``).
     """
     additional_repos_dir.mkdir(parents=True, exist_ok=True)
     sources = payload.get("requested_sources", []) or []
@@ -1084,8 +1085,7 @@ def _process_clone_request(
             state.ignored_hints.add(hint)
             skipped += 1
             continue
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if time.monotonic() >= deadline:
             # Clone phase deadline passed: same handling as the cap.
             seen[identity] = "capped"
             state.ignored_hints.add(hint)
@@ -1099,10 +1099,17 @@ def _process_clone_request(
                 clone_root,
                 github_token=github_token,
                 github_host=github_host,
-                # Never let one clone run past the phase deadline.
-                timeout_seconds=min(timeout_seconds, math.ceil(remaining)),
+                timeout_seconds=timeout_seconds,
                 allowed_token_path_prefixes=allowed_token_path_prefixes,
+                deadline=deadline,
             )
+        except CloneDeadlineError:
+            # Too little time left to start this one: no attempt was made.
+            attempts -= 1
+            seen[identity] = "capped"
+            state.ignored_hints.add(hint)
+            skipped_deadline += 1
+            continue
         except ResolveError as exc:
             seen[identity] = "failed"
             state.ignored_hints.add(hint)

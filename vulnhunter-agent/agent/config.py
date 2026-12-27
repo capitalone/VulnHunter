@@ -297,9 +297,10 @@ class VerifyConfig:
     max_additional_repos: int = 10
     # Overall wall-clock deadline for the cross-repo clone phase, in seconds.
     # Without it the worst case is ``max_additional_repos`` x
-    # ``clone_timeout_seconds`` (about 50 minutes at the defaults). Each clone
-    # is also given at most the time left before the deadline, and references
-    # not reached in time are recorded as ignored hints (R6). Must be > 0.
+    # ``clone_timeout_seconds`` (about 50 minutes at the defaults). The
+    # deadline also limits each ``git clone`` and the token scrub after it
+    # (``clone.shallow_clone``), and references there is no time for are
+    # recorded as ignored hints (R6). Must be > 0.
     clone_phase_deadline_seconds: int = 900
 
 

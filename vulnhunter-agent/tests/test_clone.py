@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import shlex
+import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -308,3 +312,109 @@ class TestShallowClone:
         )
         assert captured[0][0] == "/usr/bin/git"
         assert captured[0][1] == "clone"
+
+
+# ---------------------------------------------------------------------------
+# Deadline and token scrub, against real git
+# ---------------------------------------------------------------------------
+
+
+_TOKEN = "ghp_secret"
+_URL = "https://github.com/org/myrepo"
+
+
+@pytest.fixture
+def local_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve ``_URL``, with the token in it, from a local repository via git's
+    ``url.<base>.insteadOf``, so real clone and scrub commands run offline."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    origin = tmp_path / "origin"
+    subprocess.run(["git", "init", "-q", str(origin)], check=True)
+    subprocess.run(
+        ["git", "-C", str(origin), "-c", "user.name=t", "-c",
+         "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "c"],
+        check=True,
+    )
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{origin.as_uri()}.insteadOf")
+    monkeypatch.setenv(
+        "GIT_CONFIG_VALUE_0",
+        f"https://x-access-token:{_TOKEN}@github.com/org/myrepo",
+    )
+
+
+def _git_that(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_remote: str) -> None:
+    """Swap in a git whose ``remote`` subcommand runs ``on_remote`` instead."""
+    wrapper = tmp_path / "git-wrapper"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" = remote ] && {on_remote}\n'
+        f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(clone_mod, "_GIT_EXECUTABLE", str(wrapper))
+
+
+def _clone_with_token(tmp_path: Path, **kwargs: Any) -> Path:
+    return shallow_clone(
+        _URL, tmp_path / "clones", github_token=_TOKEN,
+        github_host="github.com", **kwargs,
+    )
+
+
+@pytest.mark.usefixtures("local_github")
+class TestPostCloneScrub:
+    def test_token_is_gone_from_the_clone(self, tmp_path: Path) -> None:
+        target = _clone_with_token(tmp_path, deadline=time.monotonic() + 60)
+
+        config = (target / ".git" / "config").read_text()
+        assert f"url = {_URL}\n" in config
+        for path in (target / ".git").rglob("*"):
+            if path.is_file():
+                assert _TOKEN.encode() not in path.read_bytes(), path
+
+    def test_clone_and_scrub_timeouts_fit_the_deadline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(clone_mod.time, "monotonic", lambda: now[0])
+        real_run = subprocess.run
+        timeouts: list[float] = []
+
+        def timed_run(cmd: list[str], **kwargs: Any) -> Any:
+            timeouts.append(kwargs.pop("timeout"))
+            result = real_run(cmd, **kwargs)
+            now[0] += 14.0  # the clone uses nearly all of its 15s
+            return result
+
+        monkeypatch.setattr(clone_mod.subprocess, "run", timed_run)
+        _clone_with_token(tmp_path, deadline=1020.0)
+
+        # clone: 20s left minus the 5s reserve; scrub: the 6s still left.
+        assert timeouts == [15.0, 6.0]
+
+    def test_hung_scrub_stops_at_the_deadline_and_deletes_the_clone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _git_that(tmp_path, monkeypatch, "exec sleep 30")
+        monkeypatch.setattr(clone_mod, "_SCRUB_RESERVE_SECONDS", 2)
+
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="could not remove the token"):
+            _clone_with_token(tmp_path, deadline=started + 4)
+
+        # Without the deadline the scrub alone would be allowed 10s.
+        assert time.monotonic() - started < 8
+        assert not (tmp_path / "clones" / "myrepo").exists()
+
+    def test_failed_scrub_deletes_the_clone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _git_that(tmp_path, monkeypatch, "exit 1")
+
+        with pytest.raises(RuntimeError, match="could not remove the token") as exc:
+            _clone_with_token(tmp_path)
+
+        assert _TOKEN not in str(exc.value)
+        assert not (tmp_path / "clones" / "myrepo").exists()

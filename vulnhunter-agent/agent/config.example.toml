@@ -198,9 +198,14 @@ clone_timeout_seconds = 300
 # are not cloned and are annotated as unverifiable (R6). 0 disables
 # cross-repo cloning; must be >= 0.
 max_additional_repos = 10
-# Overall deadline (seconds) for the whole cross-repo clone phase. Each clone
-# gets at most the time left; references not reached before the deadline are
-# not cloned and are annotated as unverifiable (R6). Must be > 0.
+# Deadline (seconds) for the whole cross-repo clone phase. Each `git clone`
+# gets the smaller of `clone_timeout_seconds` and the time left. Removing the
+# GitHub token from a clone's remote URL fits in the same deadline: 5s are held
+# back for it, so a clone that uses the token is not started with 5s or less
+# left, and a clone whose token can't be removed is deleted. References there
+# is no time for are not cloned and are annotated as unverifiable (R6). The
+# deadline limits git commands; deleting a failed clone is not interrupted.
+# Must be > 0.
 clone_phase_deadline_seconds = 900
 
 # `repo_aliases` maps a free-form `repo_hint` string to a clonable git URL.
