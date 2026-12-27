@@ -1031,6 +1031,51 @@ def test_process_clone_request_distinct_repos_on_one_host_are_not_merged(
     assert state.ignored_hints == set()
 
 
+def test_process_clone_request_case_distinct_repos_get_distinct_checkouts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#63 item 2 follow-up: Org/Repo and org/repo on a self-hosted forge are two
+    identities, so each must get its own checkout. Their checkout folders used to
+    differ only in case, which a case-insensitive filesystem (macOS, Windows)
+    treats as one folder, so shallow_clone reused the first checkout for the
+    second repo. Runs the real clone_additional_repo and shallow_clone with only
+    the git call faked, so the reuse path is exercised."""
+    from agent import clone as clone_module
+
+    git_clones: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        if argv[1] == "clone":
+            url, target = argv[-2], Path(argv[-1])
+            git_clones.append(url)
+            target.mkdir(parents=True)
+            (target / "ORIGIN").write_text(url)
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
+    hints = ["https://git.example.com/Org/Repo", "https://git.example.com/org/repo"]
+    state = verify_module._RunState()
+    verify_module._process_clone_request(
+        {"requested_sources": [{"repo_hint": h} for h in hints]},
+        state=state,
+        github_token="",
+        github_host="github.com",
+        timeout_seconds=1,
+        additional_repos_dir=tmp_path / "additional_repos",
+        aliases={},
+        allowed_hosts=("git.example.com",),
+        max_additional_repos=5,
+    )
+
+    assert git_clones == hints  # the second repo was cloned, not reused
+    assert len(state.additional_repos) == 2
+    # Distinct even where case does not count, so this holds on every filesystem.
+    assert len({str(p).lower() for p in state.additional_repos}) == 2
+    assert [(p / "ORIGIN").read_text() for p in state.additional_repos] == hints
+
+
 def _run_clone_request(monkeypatch, tmp_path, hints, *, ok_urls, aliases=None, cap=5):
     """Drive _process_clone_request with a fake clone that succeeds only for
     URLs in ``ok_urls``; return (clone_calls, state)."""
