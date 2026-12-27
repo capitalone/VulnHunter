@@ -364,7 +364,7 @@ def _serialize(record: dict[str, Any]) -> str:
 # ``repo_properties`` fields or a future ``next_page_token`` — so avoid such
 # names for non-secret audit metadata.
 _SENSITIVE_KEY_NAMES = frozenset(
-    {"authorization", "proxyauthorization", "cookie", "setcookie"}
+    {"authorization", "proxyauthorization", "cookie", "setcookie", "signingkey"}
 )
 _SENSITIVE_KEY_SUFFIXES = (
     "secret", "secrets", "password", "passwords", "passwd", "passphrase",

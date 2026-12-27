@@ -165,6 +165,7 @@ class TestAuditWriter:
                     "scan_token": "SECRET-C",
                     "anthropic-api-key": "SECRET-D",
                     "Authorization": "SECRET-E",
+                    "signing_key": "SECRET-SIGNING",
                 },
                 # Every remaining name/suffix in the rule; api_key, private_key,
                 # secret_key and set-cookie only match once "_"/"-" are stripped.
@@ -182,6 +183,7 @@ class TestAuditWriter:
         assert "SECRET-" not in json.dumps(obj)
         assert obj["client_secret"] == "***"
         assert obj["config"]["Authorization"] == "***"
+        assert obj["config"]["signing_key"] == "***"
         assert obj["attempts"][0]["password"] == "***"
 
     def test_non_sensitive_token_and_key_fields_preserved(self, tmp_path: Path) -> None:
@@ -195,6 +197,8 @@ class TestAuditWriter:
             "broker_token_dir": "/var/run/broker",
             "auth_mode": "bedrock_oauth",
             "vulnfix_key": "abcdef0123456789",
+            "service_key": "svc-123",
+            "public_key": "public-material",
             "client_id": "cid",
             # Identifier, not a secret: the suffix-not-substring rule must
             # keep it even though it contains "access_key".
@@ -242,6 +246,8 @@ class TestAuditWriter:
             "secret_access_key",
             "access_key",
             "private_key_pem",
+            "signing-key",
+            "signingKey",
             "proxy-authorization",
             "ssh_passphrase",
             "secrets",
