@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, IO
 
+from ._url import mask_secret_value as _mask_secret
 from ._url import redact as _redact
 
 logger = logging.getLogger(__name__)
@@ -189,7 +190,9 @@ class AuditWriter:
       terminated. ``json.dumps`` uses ``default=str`` so ``Path`` /
       ``datetime`` values serialize cleanly if a builder ever leaks one.
     - Every string value walks through ``_redact`` before serialization
-      to strip embedded ``https://user:token@`` basic-auth.
+      to strip embedded ``https://user:token@`` basic-auth. String values
+      under secret-named keys are replaced with ``\"***\"`` first (see
+      ``_clean``).
     - ``stdout=True`` mirrors the same line to ``sys.stdout``.
     - On IOError: ``strict=True`` raises; otherwise logs at ERROR once
       per stream (subsequent failures on the same stream are silent so
@@ -354,13 +357,19 @@ def _serialize(record: dict[str, Any]) -> str:
 
 
 def _clean(value: Any) -> Any:
-    """Recursively drop keys with None values and redact strings."""
+    """Recursively drop keys with None values and redact strings.
+
+    String values under secret-named keys (``client_secret``, ``*_token``,
+    ``*_password``, ...) are replaced with ``"***"`` so a bare secret
+    value never reaches the audit stream through its key (CWE-532);
+    ``redact`` still scrubs credential *shapes* in free text.
+    """
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
             if v is None:
                 continue
-            out[k] = _clean(v)
+            out[k] = _mask_secret(k, _clean(v))
         return out
     if isinstance(value, (list, tuple)):
         return [_clean(v) for v in value]
