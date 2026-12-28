@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlparse
@@ -26,6 +27,16 @@ _GIT_EXECUTABLE: str | None = shutil.which("git")
 # leading-dash option payload — is refused before it reaches a git argv
 # (CWE-88 argv option injection, CQ-1).
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+# Time limit for removing the token from a fresh clone's origin URL, and the
+# part of a caller's deadline held back from ``git clone`` so that the removal
+# still has time to run.
+_SCRUB_TIMEOUT_SECONDS = 10
+_SCRUB_RESERVE_SECONDS = 5
+
+
+class CloneDeadlineError(RuntimeError):
+    """Too little time was left before the deadline to start a clone."""
 
 
 def _reject_option_like(value: str, what: str) -> None:
@@ -53,6 +64,30 @@ def _derive_repo_name(repo_url: str) -> str:
     return last or "repo"
 
 
+def _unscrubbed_marker(target: Path) -> Path:
+    """Path of the file that says ``target``'s .git/config may hold a token.
+
+    It is written before a token-bearing clone and removed once the token is
+    scrubbed or the checkout is gone, so it also survives a killed process.
+    """
+    return target.with_name(f".{target.name}.token-not-scrubbed")
+
+
+def _discard_clone(target: Path) -> bool:
+    """Delete a clone that must not be used. Returns False, and logs, if the
+    directory is still there; its marker is then kept to block reuse."""
+    shutil.rmtree(target, ignore_errors=True)
+    if target.exists():
+        logger.error(
+            "Could not delete %s. Its .git/config may contain credentials; "
+            "delete it by hand.",
+            target,
+        )
+        return False
+    _unscrubbed_marker(target).unlink(missing_ok=True)
+    return True
+
+
 def shallow_clone(
     repo_url: str,
     clone_base_dir: str | os.PathLike[str],
@@ -62,6 +97,7 @@ def shallow_clone(
     github_token: str = "",
     github_host: str = "github.com",
     allowed_token_path_prefixes: Iterable[str] | None = None,
+    deadline: float | None = None,
 ) -> Path:
     """Shallow-clone repo_url into <clone_base_dir>/<repo_name>.
 
@@ -75,17 +111,37 @@ def shallow_clone(
     (default) applies no path restriction — appropriate for the operator-
     supplied target repo; an iterable restricts token attachment to those
     authorized owner / owner-repo paths.
+
+    ``deadline`` is a ``time.monotonic()`` value that bounds the git
+    subprocesses run here, on top of ``timeout_seconds``. When a token is
+    injected, ``_SCRUB_RESERVE_SECONDS`` of it are kept back from the clone
+    for the scrub that follows. Raises ``CloneDeadlineError``, without
+    starting git, if no time is left for the clone.
+
+    A checkout whose token could not be scrubbed, and could not be deleted
+    either, is never reused: ``RuntimeError`` is raised until it is deleted by
+    hand (or ``re_clone=True`` removes it).
     """
     base = Path(clone_base_dir).expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
     target = base / _derive_repo_name(repo_url)
+    marker = _unscrubbed_marker(target)
 
     if target.exists():
         if not re_clone:
+            if marker.exists():
+                raise RuntimeError(
+                    f"refusing to reuse {target}: its .git/config may contain "
+                    "a token that was never removed. Delete the directory, "
+                    "then retry."
+                )
             logger.info("Reusing existing clone: %s", target)
             return target
         logger.info("Removing existing clone (re-clone requested): %s", target)
         shutil.rmtree(target)
+
+    # No checkout here any more, so a marker left from one is out of date.
+    marker.unlink(missing_ok=True)
 
     logger.info("Cloning %s -> %s", redact(repo_url), target)
     # GIT_TERMINAL_PROMPT=0 makes git fail instead of hanging on a tty
@@ -110,6 +166,24 @@ def shallow_clone(
 
     if _GIT_EXECUTABLE is None:
         raise RuntimeError("git not on PATH; cannot clone")
+
+    clone_timeout: float = timeout_seconds
+    if deadline is not None:
+        time_left = deadline - time.monotonic()
+        if effective_url != repo_url:
+            time_left -= _SCRUB_RESERVE_SECONDS
+        if time_left <= 0:
+            raise CloneDeadlineError(
+                f"not enough time left to clone: {redact(repo_url)}"
+            )
+        clone_timeout = min(clone_timeout, time_left)
+
+    if effective_url != repo_url:
+        try:
+            marker.touch()
+        except OSError as exc:
+            raise RuntimeError(f"cannot write {marker}: {exc}") from exc
+
     try:
         # nosec B603 — argv is statically constructed ("clone --progress
         # --depth 1 --"); effective_url comes from the agent's own URL
@@ -118,31 +192,56 @@ def shallow_clone(
         result = subprocess.run(  # nosec B603
             [_GIT_EXECUTABLE, "clone", "--progress", "--depth", "1", "--", effective_url, str(target)],
             text=True,
-            timeout=timeout_seconds,
+            timeout=clone_timeout,
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        _discard_clone(target)
         raise RuntimeError(
-            f"git clone timed out after {timeout_seconds}s: {redact(repo_url)}"
+            f"git clone timed out after {clone_timeout:g}s: {redact(repo_url)}"
         ) from exc
 
     if result.returncode != 0:
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        _discard_clone(target)
         raise RuntimeError(
             f"git clone failed (exit {result.returncode}) for {redact(repo_url)}; "
             "see git output above"
         )
 
-    # Strip the token from the remote URL stored in .git/config. Without
-    # this, any subsequent `git remote get-url`, `git config -l`, or
-    # `cat .git/config` inside the clone leaks the token into command
-    # output — which the orchestrator may dutifully read and log. We
-    # don't need the credential anymore: the depth=1 clone is the only
-    # network operation we'll ever do against this repo.
     if effective_url != repo_url:
+        _scrub_origin_url(target, repo_url, env=env, deadline=deadline)
+        marker.unlink(missing_ok=True)
+
+    logger.info("Clone complete: %s", target)
+    return target
+
+
+def _scrub_origin_url(
+    target: Path,
+    repo_url: str,
+    *,
+    env: dict[str, str],
+    deadline: float | None,
+) -> None:
+    """Strip the token from the remote URL stored in ``target``'s .git/config.
+
+    Without this, any subsequent ``git remote get-url``, ``git config -l``, or
+    ``cat .git/config`` inside the clone leaks the token into command output,
+    which the orchestrator may dutifully read and log. We don't need the
+    credential anymore: the depth=1 clone is the only network operation we'll
+    ever do against this repo.
+
+    If the URL can't be rewritten (git fails or times out), the clone is
+    deleted and ``RuntimeError`` raised. The error says so if the deletion
+    failed too.
+    """
+    timeout: float = _SCRUB_TIMEOUT_SECONDS
+    if deadline is not None:
+        # The clone left _SCRUB_RESERVE_SECONDS for this. The 1s floor only
+        # matters if that was already used up (e.g. the host was suspended):
+        # the scrub still gets to run.
+        timeout = max(1.0, min(timeout, deadline - time.monotonic()))
+    try:
         # nosec B603 — argv is static ("remote set-url origin"); repo_url
         # already passed the agent's URL validation upstream.
         scrub = subprocess.run(  # nosec B603
@@ -151,20 +250,26 @@ def shallow_clone(
             env=env,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=timeout,
         )
-        if scrub.returncode != 0:
-            # Don't fail the clone over this — but log so the operator
-            # knows to handle the clone as token-bearing.
-            logger.warning(
-                "Could not scrub token from origin remote (exit %d): %s. "
-                "Treat the clone's .git/config as containing credentials.",
-                scrub.returncode,
-                redact(scrub.stderr.strip()),
-            )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        failure = type(exc).__name__
+    else:
+        if scrub.returncode == 0:
+            return
+        failure = f"exit {scrub.returncode}: {redact(scrub.stderr.strip())}"
 
-    logger.info("Clone complete: %s", target)
-    return target
+    if _discard_clone(target):
+        outcome = f"deleted the clone of {redact(repo_url)}"
+    else:
+        outcome = (
+            f"could not delete {target}, which may still contain the token; "
+            "delete it by hand"
+        )
+    raise RuntimeError(
+        f"could not remove the token from the origin remote ({failure}); "
+        f"{outcome}"
+    )
 
 
 def clone_at_commit(

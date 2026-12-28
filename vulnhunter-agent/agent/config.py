@@ -295,6 +295,13 @@ class VerifyConfig:
     # cap are recorded as ignored hints (R6). 0 disables cross-repo cloning;
     # negative values are rejected by load_config.
     max_additional_repos: int = 10
+    # Overall wall-clock deadline for the cross-repo clone phase, in seconds.
+    # Without it the worst case is ``max_additional_repos`` x
+    # ``clone_timeout_seconds`` (about 50 minutes at the defaults). The
+    # deadline also limits each ``git clone`` and the token scrub after it
+    # (``clone.shallow_clone``), and references there is no time for are
+    # recorded as ignored hints (R6). Must be > 0.
+    clone_phase_deadline_seconds: int = 900
 
 
 @dataclass(frozen=True)
@@ -847,11 +854,26 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AgentConfig:
                 default=VerifyConfig.max_additional_repos,
             )
         ),
+        clone_phase_deadline_seconds=int(
+            _resolve(
+                verify_raw,
+                "verify",
+                "clone_phase_deadline_seconds",
+                kind=int,
+                default=VerifyConfig.clone_phase_deadline_seconds,
+            )
+        ),
     )
     if verify.max_additional_repos < 0:
         raise ValueError(
             "verify.max_additional_repos must be >= 0 (0 disables cross-repo "
             f"cloning), got {verify.max_additional_repos}"
+        )
+    if verify.clone_phase_deadline_seconds <= 0:
+        raise ValueError(
+            "verify.clone_phase_deadline_seconds must be > 0 (use "
+            "max_additional_repos = 0 to disable cross-repo cloning), got "
+            f"{verify.clone_phase_deadline_seconds}"
         )
 
     audit_raw = raw.get("audit", {})

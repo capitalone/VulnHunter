@@ -29,7 +29,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .clone import clone_at_commit, shallow_clone
+from .clone import CloneDeadlineError, clone_at_commit, shallow_clone
 from .config import AgentConfig, GitHubConfig, PublishConfig, VerifyConfig
 from .issues_remote_report import DownloadedReport, download_named_report
 
@@ -194,6 +194,7 @@ def clone_additional_repo(
     github_host: str,
     timeout_seconds: int,
     allowed_token_path_prefixes: Iterable[str] = (),
+    deadline: float | None = None,
 ) -> Path:
     """Shallow-clone a resolved additional-repo URL into ``base_dir``.
 
@@ -206,6 +207,10 @@ def clone_additional_repo(
     Additional repos come from attacker-influenceable comment hints, so
     the token is attached only for operator-authorized paths; an empty
     tuple (the default) attaches no token at all.
+
+    ``deadline`` is forwarded to ``shallow_clone``; its
+    ``CloneDeadlineError`` (no clone was started) is passed through rather
+    than wrapped, so the caller can tell it from a failed clone.
     """
     base_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -216,7 +221,10 @@ def clone_additional_repo(
             github_token=github_token,
             github_host=github_host,
             allowed_token_path_prefixes=allowed_token_path_prefixes,
+            deadline=deadline,
         )
+    except CloneDeadlineError:
+        raise
     except RuntimeError as exc:
         raise ResolveError(
             f"Could not clone additional repo {url!r}: {exc}"
