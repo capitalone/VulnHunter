@@ -1030,6 +1030,10 @@ def _process_clone_request(
     - **cloned**: later spellings are skipped (no re-clone, no budget).
     - **skipped by the cap**: later spellings are recorded in
       ``state.ignored_hints`` too, so R6 covers claims citing any spelling.
+    - **too little time to start** (``CloneDeadlineError``): only that
+      spelling is recorded. The next one is tried, since it may not need the
+      time held back for the token scrub. If it clones, the earlier spelling
+      is removed from ``state.ignored_hints``.
     - **clone failed**: the next spelling IS tried, charging the budget as
       usual. Clone failures depend on the URL (transport, credentials, port),
       not the repo, so one bad spelling — an SSH URL on a runner without a
@@ -1048,8 +1052,8 @@ def _process_clone_request(
     of cloning. ``clone_phase_deadline_seconds`` bounds the whole phase: the
     deadline is passed to every clone, where it limits both ``git clone`` and
     the token scrub after it (see ``shallow_clone``). References there is no
-    time left to clone are handled like those past the cap (not cloned, every
-    spelling recorded in ``state.ignored_hints``).
+    time left to clone are not cloned and are recorded in
+    ``state.ignored_hints``.
     """
     additional_repos_dir.mkdir(parents=True, exist_ok=True)
     # Stable sort: alias references first, otherwise the extractor's order.
@@ -1063,10 +1067,11 @@ def _process_clone_request(
     # (skipped by the attempt cap or by the phase deadline)
     seen: dict[str, str] = {}
     # repo identity -> hints this call added to ignored_hints after a failed
-    # clone, so they can be withdrawn if a later spelling clones.
+    # clone, or a spelling there was too little time to start, so they can be
+    # withdrawn if a later spelling clones.
     failed_hints: dict[str, list[str]] = {}
     skipped = 0
-    skipped_deadline = 0
+    skipped_deadline: set[str] = set()  # repo identities
     for entry in sources:
         hint = (entry or {}).get("repo_hint", "")
         if not hint or hint in state.ignored_hints:
@@ -1107,7 +1112,7 @@ def _process_clone_request(
             # Clone phase deadline passed: same handling as the cap.
             seen[identity] = "capped"
             state.ignored_hints.add(hint)
-            skipped_deadline += 1
+            skipped_deadline.add(identity)
             continue
         if not exempt:
             attempts += 1
@@ -1123,12 +1128,14 @@ def _process_clone_request(
                 deadline=deadline,
             )
         except CloneDeadlineError:
-            # Too little time left to start this one: no attempt was made.
+            # Too little time left to start this spelling: no attempt was
+            # made. The identity is not marked, because a spelling that needs
+            # no token (SSH) holds no time back for the scrub and may fit.
             if not exempt:
                 attempts -= 1
-            seen[identity] = "capped"
             state.ignored_hints.add(hint)
-            skipped_deadline += 1
+            failed_hints.setdefault(identity, []).append(hint)
+            skipped_deadline.add(identity)
             continue
         except ResolveError as exc:
             seen[identity] = "failed"
@@ -1145,6 +1152,7 @@ def _process_clone_request(
         seen[identity] = "ok"
         for stale in failed_hints.pop(identity, []):
             state.ignored_hints.discard(stale)
+        skipped_deadline.discard(identity)
         if local in state.additional_repos:
             continue
         state.additional_repos.append(local)
@@ -1164,7 +1172,7 @@ def _process_clone_request(
             "further distinct cross-repo reference(s) and recorded them as "
             "ignored (R6).",
             clone_phase_deadline_seconds,
-            skipped_deadline,
+            len(skipped_deadline),
         )
 
 

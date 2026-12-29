@@ -1722,6 +1722,51 @@ def test_process_clone_request_no_time_to_scrub_skips_without_an_attempt(
     assert not any("clone failed" in m for m in msgs)
 
 
+def test_process_clone_request_no_time_for_https_alias_lets_ssh_spelling_try(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only the spelling there was no time to start is skipped: an SSH spelling
+    of the same repo needs no scrub reserve, so it is still tried, and once it
+    clones, the alias is no longer recorded as ignored."""
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    cloned: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        cloned.append(cmd[-2])
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
+    state = verify_module._RunState()
+    with caplog.at_level(logging.WARNING, logger="agent.verify"):
+        verify_module._process_clone_request(
+            {
+                "requested_sources": [
+                    {"repo_hint": "validators"},
+                    {"repo_hint": "git@github.com:org/validators.git"},
+                ]
+            },
+            state=state,
+            github_token="ghp_secret",
+            github_host="github.com",
+            timeout_seconds=300,
+            additional_repos_dir=tmp_path / "additional_repos",
+            aliases={"validators": "https://github.com/org/validators"},
+            allowed_hosts=("github.com",),
+            allowed_token_path_prefixes=("org",),
+            clone_phase_deadline_seconds=5,
+        )
+
+    assert cloned == ["git@github.com:org/validators.git"]
+    assert len(state.additional_repos) == 1
+    assert state.ignored_hints == set()
+    assert not any("deadline reached" in r.getMessage() for r in caplog.records)
+
+
 @pytest.mark.asyncio
 async def test_preflight_passes_configured_clone_phase_deadline(
     monkeypatch: pytest.MonkeyPatch,
