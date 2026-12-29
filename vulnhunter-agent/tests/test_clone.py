@@ -6,7 +6,9 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -492,3 +494,164 @@ class TestPostCloneScrub:
         target = shallow_clone(_URL, tmp_path / "clones")
 
         assert shallow_clone(_URL, tmp_path / "clones") == target
+
+
+class _Caller(threading.Thread):
+    """Run one clone call in a background thread and record its outcome."""
+
+    def __init__(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        super().__init__(daemon=True)
+        self._fn = fn
+        self._args = args
+        self._kwargs = kwargs
+        self.finished = threading.Event()
+        self.result: Path | None = None
+        self.error: BaseException | None = None
+
+    def run(self) -> None:
+        try:
+            self.result = self._fn(*self._args, **self._kwargs)
+        except BaseException as exc:  # surfaced in the test thread by assertions
+            self.error = exc
+        finally:
+            self.finished.set()
+
+
+@pytest.mark.usefixtures("local_github")
+class TestConcurrentCallers:
+    """Two callers sharing one destination must not observe a half-made clone."""
+
+    def test_in_progress_checkout_blocks_second_caller_until_scrubbed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        target = tmp_path / "clones" / "myrepo"
+        scrub_started = threading.Event()
+        release_scrub = threading.Event()
+        real_scrub = clone_mod._scrub_origin_url
+
+        def blocked_scrub(*args: Any, **kwargs: Any) -> None:
+            scrub_started.set()
+            assert release_scrub.wait(5), "test timed out before releasing the scrub"
+            real_scrub(*args, **kwargs)
+
+        monkeypatch.setattr(clone_mod, "_scrub_origin_url", blocked_scrub)
+        first = _Caller(_clone_with_token, tmp_path)
+        first.start()
+        second: _Caller | None = None
+        try:
+            assert scrub_started.wait(5), "first caller never reached the scrub"
+            # The first checkout exists and still carries the token on disk.
+            assert _TOKEN in (target / ".git" / "config").read_text()
+
+            second = _Caller(shallow_clone, _URL, tmp_path / "clones")
+            second.start()
+            assert not second.finished.wait(0.3), (
+                "second caller returned a checkout while the first caller was "
+                "still scrubbing its token"
+            )
+            assert _TOKEN in (target / ".git" / "config").read_text()
+        finally:
+            release_scrub.set()
+            first.join(5)
+            if second is not None:
+                second.join(5)
+
+        assert first.error is None
+        assert second is not None and second.error is None
+        assert first.result == target
+        assert second.result == target
+        assert _TOKEN not in (target / ".git" / "config").read_text()
+
+    def test_in_progress_marker_is_not_removed_as_stale(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Before the checkout directory exists, its marker is still live."""
+        target = tmp_path / "clones" / "myrepo"
+        marker = clone_mod._unscrubbed_marker(target)
+        clone_started = threading.Event()
+        release_clone = threading.Event()
+        real_run = subprocess.run
+
+        def blocking_clone(cmd: list[str], **kwargs: Any) -> Any:
+            if cmd[1] == "clone" and not clone_started.is_set():
+                clone_started.set()
+                assert release_clone.wait(5), "test timed out before releasing the clone"
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr(clone_mod.subprocess, "run", blocking_clone)
+        first = _Caller(_clone_with_token, tmp_path)
+        first.start()
+        second: _Caller | None = None
+        try:
+            assert clone_started.wait(5), "first caller never started git clone"
+            assert marker.exists()
+            assert not target.exists()
+
+            second = _Caller(shallow_clone, _URL, tmp_path / "clones")
+            second.start()
+            assert not second.finished.wait(0.3), (
+                "second caller ran while the first caller still owned the "
+                "in-progress checkout marker"
+            )
+            assert marker.exists(), "second caller deleted the in-progress marker"
+        finally:
+            release_clone.set()
+            first.join(5)
+            if second is not None:
+                second.join(5)
+
+        assert first.error is None
+        assert second is not None and second.error is None
+        assert first.result == target
+        assert second.result == target
+        assert not marker.exists()
+        assert _TOKEN not in (target / ".git" / "config").read_text()
+
+    def test_failed_cleanup_blocks_concurrent_caller_and_is_not_reused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        target = tmp_path / "clones" / "myrepo"
+        _git_that(tmp_path, monkeypatch, "exit 1")
+        monkeypatch.setattr(clone_mod.shutil, "rmtree", lambda *a, **k: None)
+        cleanup_started = threading.Event()
+        release_cleanup = threading.Event()
+        real_discard = clone_mod._discard_clone
+
+        def blocked_discard(path: Path) -> bool:
+            cleanup_started.set()
+            assert release_cleanup.wait(5), "test timed out before releasing cleanup"
+            return real_discard(path)
+
+        monkeypatch.setattr(clone_mod, "_discard_clone", blocked_discard)
+        first = _Caller(_clone_with_token, tmp_path)
+        first.start()
+        second: _Caller | None = None
+        try:
+            assert cleanup_started.wait(5), "first caller never entered cleanup"
+            assert _TOKEN in (target / ".git" / "config").read_text()
+
+            second = _Caller(shallow_clone, _URL, tmp_path / "clones")
+            second.start()
+            assert not second.finished.wait(0.3), (
+                "second caller acted while the first caller's failed cleanup "
+                "was still in progress"
+            )
+        finally:
+            release_cleanup.set()
+            first.join(5)
+            if second is not None:
+                second.join(5)
+
+        assert isinstance(first.error, RuntimeError)
+        assert "could not remove the token" in str(first.error)
+        assert isinstance(second.error, RuntimeError)
+        assert "refusing to reuse" in str(second.error)
+        # The unscrubbed checkout is still on disk with its marker intact.
+        assert _TOKEN in (target / ".git" / "config").read_text()
+        assert clone_mod._unscrubbed_marker(target).exists()
