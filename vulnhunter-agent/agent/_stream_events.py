@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ._url import mask_sensitive_keys as _mask_keys
 from ._url import redact as _redact
 
 if TYPE_CHECKING:
@@ -84,11 +85,18 @@ def _truncate(text: str, limit: int = _PREVIEW_MAX) -> str:
     return text[:limit] + "...<truncated>"
 
 
+def _repr_masked(value: object) -> str:
+    # repr() for a structured payload (tool input, system-message data).
+    # _truncate's redact() only matches secrets by shape, so values under
+    # credential-named keys are masked here, while the keys are still there.
+    return repr(_mask_keys(value))
+
+
 # What to surface for a ToolUseBlock at default verbosity. Maps tool name
 # to a callable that pulls a short, human-readable label from the input.
 def _tool_brief(name: str, tool_input: object) -> str:
     if not isinstance(tool_input, dict):
-        return _truncate(repr(tool_input), 80)
+        return _truncate(_repr_masked(tool_input), 80)
     desc = tool_input.get("description")
     if desc:
         return _truncate(str(desc), 100)
@@ -112,7 +120,7 @@ def _tool_brief(name: str, tool_input: object) -> str:
     if name == "TodoWrite":
         todos = tool_input.get("todos", [])
         return f"{len(todos)} item(s)" if isinstance(todos, list) else "?"
-    return _truncate(repr(tool_input), 100)
+    return _truncate(_repr_masked(tool_input), 100)
 
 
 def _result_brief(content: object) -> str:
@@ -141,7 +149,7 @@ def _render_block(block: object) -> str:
         # ToolUseBlock / ServerToolUseBlock
         name = getattr(block, "name", "?")
         tool_input = getattr(block, "input", None)
-        return f"{block_type}({name}): {_truncate(repr(tool_input))}"
+        return f"{block_type}({name}): {_truncate(_repr_masked(tool_input))}"
     if hasattr(block, "content"):
         # ToolResultBlock — content can be a str or list of blocks.
         content = getattr(block, "content")
@@ -265,7 +273,7 @@ def _log_assistant_message(message: "AssistantMessage") -> None:
                     "  ● %s(%s): %s",
                     name,
                     _tool_brief(name, tool_input),
-                    _truncate(repr(tool_input)),
+                    _truncate(_repr_masked(tool_input)),
                 )
             continue
         # Thinking — only at -vv.
@@ -389,7 +397,7 @@ def _log_system_message(message: "SystemMessage") -> None:
                     sorted(commands),
                 )
         if _verbosity >= 2:
-            logger.info("  system [init]: %s", _truncate(repr(data), 800))
+            logger.info("  system [init]: %s", _truncate(_repr_masked(data), 800))
         return
 
     # task_progress is a constant fire-hose during subagent work — silence
@@ -404,18 +412,21 @@ def _log_system_message(message: "SystemMessage") -> None:
         return
 
     if is_error:
-        log("  system [%s]: %s", subtype, _truncate(repr(data), 800))
+        log("  system [%s]: %s", subtype, _truncate(_repr_masked(data), 800))
     elif _verbosity >= 2:
-        log("  system [%s]: %s", subtype, _truncate(repr(data), 800))
+        log("  system [%s]: %s", subtype, _truncate(_repr_masked(data), 800))
     elif _verbosity >= 1:
-        log("  system [%s]: %s", subtype, _truncate(repr(data), 200))
+        log("  system [%s]: %s", subtype, _truncate(_repr_masked(data), 200))
 
 
 def _log_result(message: "ResultMessage") -> None:
     is_error = getattr(message, "is_error", False)
     if is_error:
         errors = getattr(message, "errors", None)
-        logger.warning("ResultMessage is_error=True: %s", errors)
+        # errors is logged whole (no truncation), so it needs its own pass.
+        logger.warning(
+            "ResultMessage is_error=True: %s", _redact(str(_mask_keys(errors)))
+        )
     cost = getattr(message, "total_cost_usd", 0.0) or 0.0
     duration_ms = getattr(message, "duration_ms", 0) or 0
     duration_api_ms = getattr(message, "duration_api_ms", 0) or 0

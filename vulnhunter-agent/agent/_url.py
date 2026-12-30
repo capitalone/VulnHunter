@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 _BASIC_AUTH_RE = re.compile(r"://[^@/]+@")
@@ -53,6 +54,76 @@ def redact(text: str) -> str:
     # enumerated token formats; a novel/unknown secret format not in the pass
     # list above would still pass through to the audit stream.
     return s
+
+
+# CWE-532: redact() matches secrets by shape (``ghp_…``, ``Bearer …``), so a
+# bare secret under a credential-named key (``{"client_secret": "x"}``) has
+# nothing to match. Keys are normalized (lowercased, ``_``/``-`` dropped) and
+# matched exactly or by suffix, plus one substring (``privatekey``, so
+# ``private_key_pem`` is caught). Matching is never by a generic substring, so
+# usage fields such as ``input_tokens`` / ``token_endpoint`` / ``vulnfix_key``
+# are left alone. Accepted false positives: any string under a key ending in
+# e.g. ``token`` or ``secret`` is masked — including operator-named
+# ``repo_properties`` fields or a future ``next_page_token`` — so avoid such
+# names for non-secret audit metadata.
+_SENSITIVE_KEY_NAMES = frozenset(
+    {"authorization", "proxyauthorization", "cookie", "setcookie", "signingkey"}
+)
+_SENSITIVE_KEY_SUFFIXES = (
+    "secret", "secrets", "password", "passwords", "passwd", "passphrase",
+    "token", "apikey", "apikeys", "secretkey", "accesskey",
+    "credential", "credentials",
+)
+_SENSITIVE_KEY_SUBSTRINGS = ("privatekey",)
+
+
+def is_sensitive_key(key: Any) -> bool:
+    """True if ``key`` names a credential field, by normalized exact/suffix/substring match."""
+    if not isinstance(key, str):
+        return False
+    norm = key.lower().replace("_", "").replace("-", "")
+    return (
+        norm in _SENSITIVE_KEY_NAMES
+        or norm.endswith(_SENSITIVE_KEY_SUFFIXES)
+        or any(sub in norm for sub in _SENSITIVE_KEY_SUBSTRINGS)
+    )
+
+
+def _mask_under_sensitive_key(value: Any) -> Any:
+    if isinstance(value, (str, bytes, bytearray)):
+        return "***" if value else value
+    if isinstance(value, list):
+        return [_mask_under_sensitive_key(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_under_sensitive_key(v) for v in value)
+    return mask_sensitive_keys(value)
+
+
+def mask_sensitive_keys(value: Any) -> Any:
+    """Return a copy of ``value`` with values under credential-named keys masked.
+
+    For structured payloads (tool inputs, system-message data) that are
+    logged through ``repr()``: once the payload is a string, ``redact()``
+    can only match a secret by shape, so the key names have to be checked
+    while the structure is still there. ``value`` is not modified.
+
+    Dicts, lists and tuples are walked recursively. Under a credential-named
+    key (see ``is_sensitive_key``) a non-empty string or bytes value becomes
+    ``***``, a list or tuple is masked element by element, and a dict is
+    judged by its own key names. Everything else, including strings under
+    other keys, is returned as is; callers still run ``redact()`` on the
+    rendered text.
+    """
+    if isinstance(value, dict):
+        return {
+            k: _mask_under_sensitive_key(v) if is_sensitive_key(k) else mask_sensitive_keys(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [mask_sensitive_keys(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(mask_sensitive_keys(v) for v in value)
+    return value
 
 
 def _normalize_repo_path(path: str) -> str:
