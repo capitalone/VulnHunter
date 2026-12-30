@@ -18,12 +18,16 @@ is the integration glue.
 from __future__ import annotations
 
 import dataclasses
+import logging
+import subprocess
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from agent import clone as clone_module
 from agent import verify as verify_module
 from agent._github_verify import IssueComment, IssueEvent
 from agent.verify_runner import OutputKind, VerifySessionResult
@@ -773,6 +777,12 @@ def test_clone_cap_default_has_single_source_of_truth() -> None:
         .default
     )
     assert default == VerifyConfig.max_additional_repos
+    deadline_default = (
+        inspect.signature(verify_module._process_clone_request)
+        .parameters["clone_phase_deadline_seconds"]
+        .default
+    )
+    assert deadline_default == VerifyConfig.clone_phase_deadline_seconds
 
 
 def test_process_clone_request_caps_additional_repos(
@@ -961,6 +971,121 @@ def test_process_clone_request_duplicate_mentions_do_not_burn_budget(
     assert state.ignored_hints == set()
 
 
+@pytest.mark.parametrize(
+    ("github_host", "hints", "expected_clones"),
+    [
+        # Self-hosted forge (not the configured GitHub host): path case and a
+        # non-default port name different repositories, so each one clones.
+        (
+            "github.com",
+            [
+                "https://git.example.com/Org/Repo",
+                "https://git.example.com/org/repo",
+                "https://git.example.com:8443/org/repo",
+            ],
+            [
+                "https://git.example.com/Org/Repo",
+                "https://git.example.com/org/repo",
+                "https://git.example.com:8443/org/repo",
+            ],
+        ),
+        # The configured GitHub host (here a GitHub Enterprise hostname) treats
+        # owner/repo case-insensitively, and :443 is the default port: one repo.
+        (
+            "git.example.com",
+            [
+                "https://git.example.com/Org/Repo",
+                "https://git.example.com/org/repo",
+                "https://git.example.com:443/org/repo",
+            ],
+            ["https://git.example.com/Org/Repo"],
+        ),
+    ],
+)
+def test_process_clone_request_distinct_repos_on_one_host_are_not_merged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    github_host: str,
+    hints: list[str],
+    expected_clones: list[str],
+) -> None:
+    """#63 item 2: repo_identity used to lowercase the path and drop the port,
+    so two distinct repos that both clone could merge into one identity and
+    the second was skipped with no R6 entry. Path case is now kept except on
+    the configured GitHub host (and github.com), and a non-default port is
+    part of the identity."""
+    clone_calls: list[str] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        clone_calls.append(url)
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    state = verify_module._RunState()
+    verify_module._process_clone_request(
+        {"requested_sources": [{"repo_hint": h} for h in hints]},
+        state=state,
+        github_token="x",
+        github_host=github_host,
+        timeout_seconds=1,
+        additional_repos_dir=tmp_path / "additional_repos",
+        aliases={},
+        allowed_hosts=("git.example.com",),
+        max_additional_repos=5,
+    )
+
+    assert clone_calls == expected_clones
+    assert len(state.additional_repos) == len(expected_clones)
+    assert state.ignored_hints == set()
+
+
+def test_process_clone_request_case_distinct_repos_get_distinct_checkouts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#63 item 2 follow-up: Org/Repo and org/repo on a self-hosted forge are two
+    identities, so each must get its own checkout. Their checkout folders used to
+    differ only in case, which a case-insensitive filesystem (macOS, Windows)
+    treats as one folder, so shallow_clone reused the first checkout for the
+    second repo. Runs the real clone_additional_repo and shallow_clone with only
+    the git call faked, so the reuse path is exercised."""
+    from agent import clone as clone_module
+
+    git_clones: list[str] = []
+
+    def fake_run(argv, **kwargs):
+        if argv[1] == "clone":
+            url, target = argv[-2], Path(argv[-1])
+            git_clones.append(url)
+            target.mkdir(parents=True)
+            (target / "ORIGIN").write_text(url)
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
+    hints = ["https://git.example.com/Org/Repo", "https://git.example.com/org/repo"]
+    state = verify_module._RunState()
+    verify_module._process_clone_request(
+        {"requested_sources": [{"repo_hint": h} for h in hints]},
+        state=state,
+        github_token="",
+        github_host="github.com",
+        timeout_seconds=1,
+        additional_repos_dir=tmp_path / "additional_repos",
+        aliases={},
+        allowed_hosts=("git.example.com",),
+        max_additional_repos=5,
+    )
+
+    assert git_clones == hints  # the second repo was cloned, not reused
+    assert len(state.additional_repos) == 2
+    # Distinct even where case does not count, so this holds on every filesystem.
+    assert len({str(p).lower() for p in state.additional_repos}) == 2
+    assert [(p / "ORIGIN").read_text() for p in state.additional_repos] == hints
+
+
 def _run_clone_request(monkeypatch, tmp_path, hints, *, ok_urls, aliases=None, cap=5):
     """Drive _process_clone_request with a fake clone that succeeds only for
     URLs in ``ok_urls``; return (clone_calls, state)."""
@@ -990,6 +1115,28 @@ def _run_clone_request(monkeypatch, tmp_path, hints, *, ok_urls, aliases=None, c
         max_additional_repos=cap,
     )
     return clone_calls, state
+
+
+def test_process_clone_request_failed_odd_port_spelling_withdrawn_on_github(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The #7 scenario after #63: a github.com spelling on an odd port fails,
+    the plain HTTPS spelling clones, and the failed spelling is withdrawn from
+    ignored_hints (same identity on a GitHub host), so R6 does not reject
+    claims citing the working spelling."""
+    calls, state = _run_clone_request(
+        monkeypatch,
+        tmp_path,
+        ["https://github.com:9999/acme/shared-lib", "https://github.com/acme/shared-lib"],
+        ok_urls={"https://github.com/acme/shared-lib"},
+    )
+    assert calls == [
+        "https://github.com:9999/acme/shared-lib",
+        "https://github.com/acme/shared-lib",
+    ]
+    assert len(state.additional_repos) == 1
+    assert state.ignored_hints == set()
 
 
 def test_process_clone_request_failed_spelling_does_not_block_working_one(
@@ -1153,6 +1300,226 @@ def test_process_clone_request_records_over_cap_hints_as_ignored(
     cap_msgs = [r.getMessage() for r in caplog.records if "cap reached" in r.getMessage()]
     assert len(cap_msgs) == 1
     assert "skipped 2 " in cap_msgs[0]
+
+
+class _FakeClock:
+    """Stand-in for ``time.monotonic`` that only moves when told to."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_process_clone_request_stops_at_phase_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #63 item 3: the attempt cap alone still allows
+    ``max_additional_repos`` x ``clone_timeout_seconds`` of cloning (about
+    50 minutes at the defaults). Once the overall clone-phase deadline has
+    passed, no further clone may start, and every remaining distinct
+    reference (and each later spelling of it) MUST be recorded in
+    ``state.ignored_hints`` for R6, even though the cap is not reached."""
+    import logging
+
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    clone_calls: list[str] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        clone_calls.append(url)
+        clock.now += 40  # each clone takes 40s of the 100s phase budget
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    state = verify_module._RunState()
+    sources = [
+        {"repo_hint": "https://github.com/org/a"},
+        {"repo_hint": "https://github.com/org/b"},
+        {"repo_hint": "https://github.com/org/c"},  # starts at t=80, finishes at 120
+        {"repo_hint": "https://github.com/org/d"},  # deadline passed
+        {"repo_hint": "https://github.com/org/d.git"},  # later spelling of d
+        {"repo_hint": "https://github.com/org/a.git"},  # already cloned
+    ]
+    with caplog.at_level(logging.WARNING, logger="agent.verify"):
+        verify_module._process_clone_request(
+            {"requested_sources": sources},
+            state=state,
+            github_token="x",
+            github_host="github.com",
+            timeout_seconds=300,
+            additional_repos_dir=tmp_path / "additional_repos",
+            aliases={},
+            allowed_hosts=("github.com",),
+            max_additional_repos=10,
+            clone_phase_deadline_seconds=100,
+        )
+
+    assert clone_calls == [
+        "https://github.com/org/a",
+        "https://github.com/org/b",
+        "https://github.com/org/c",
+    ]
+    assert len(state.additional_repos) == 3
+    assert state.ignored_hints == {
+        "https://github.com/org/d",
+        "https://github.com/org/d.git",
+    }
+    msgs = [r.getMessage() for r in caplog.records]
+    deadline_msgs = [m for m in msgs if "deadline reached" in m]
+    assert len(deadline_msgs) == 1
+    assert "skipped 1 " in deadline_msgs[0]
+    assert not any("cap reached" in m for m in msgs)
+
+
+def test_process_clone_request_clone_timeout_shrinks_to_time_left(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A single clone must not run past the phase deadline: ``git clone`` gets
+    the smaller of ``timeout_seconds`` and the time left, not rounded up.
+    Runs the real clone helpers; only ``subprocess.run`` is faked."""
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    timeouts: list[float] = []
+
+    def fake_run(cmd, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        clock.now += 250.5
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
+    state = verify_module._RunState()
+    verify_module._process_clone_request(
+        {
+            "requested_sources": [
+                {"repo_hint": f"https://github.com/org/repo-{i}"} for i in range(4)
+            ]
+        },
+        state=state,
+        github_token="",
+        github_host="github.com",
+        timeout_seconds=300,
+        additional_repos_dir=tmp_path / "additional_repos",
+        aliases={},
+        allowed_hosts=("github.com",),
+        clone_phase_deadline_seconds=600,
+    )
+
+    # 600s left -> full 300; 349.5 left -> 300; 99.0 left -> 99; then expired.
+    assert timeouts == [300, 300, 99.0]
+    assert state.ignored_hints == {"https://github.com/org/repo-3"}
+
+
+def test_process_clone_request_no_time_to_scrub_skips_without_an_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A token clone is not started when only the scrub reserve is left. The
+    skip is a deadline skip (not a clone failure) and spends no attempt, so a
+    later token-less reference can still use the last seconds."""
+    clock = _FakeClock()
+    monkeypatch.setattr(verify_module.time, "monotonic", clock)
+    cloned: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        cloned.append(cmd[-2])
+        Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(clone_module, "_GIT_EXECUTABLE", "git")
+    monkeypatch.setattr(clone_module.subprocess, "run", fake_run)
+    state = verify_module._RunState()
+    with caplog.at_level(logging.WARNING, logger="agent.verify"):
+        verify_module._process_clone_request(
+            {
+                "requested_sources": [
+                    {"repo_hint": "https://github.com/org/private"},
+                    {"repo_hint": "https://github.com/other/public"},
+                ]
+            },
+            state=state,
+            github_token="ghp_secret",
+            github_host="github.com",
+            timeout_seconds=300,
+            additional_repos_dir=tmp_path / "additional_repos",
+            aliases={},
+            allowed_hosts=("github.com",),
+            allowed_token_path_prefixes=("org",),
+            max_additional_repos=1,
+            clone_phase_deadline_seconds=5,
+        )
+
+    assert cloned == ["https://github.com/other/public"]
+    assert state.ignored_hints == {"https://github.com/org/private"}
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("deadline reached" in m and "skipped 1 " in m for m in msgs)
+    assert not any("clone failed" in m for m in msgs)
+
+
+@pytest.mark.asyncio
+async def test_preflight_passes_configured_clone_phase_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    verify_config,
+) -> None:
+    """``config.verify.clone_phase_deadline_seconds`` is what reaches the
+    clone helper: with a 10s deadline, each clone is handed a deadline at most
+    10s away."""
+    from agent import verify_refs as refs_mod
+
+    config = dataclasses.replace(
+        verify_config,
+        verify=dataclasses.replace(
+            verify_config.verify,
+            clone_timeout_seconds=300,
+            clone_phase_deadline_seconds=10,
+        ),
+    )
+
+    async def fake_call_json(**kwargs):
+        return {
+            "requested_sources": [
+                {"claim_excerpt": "see", "repo_hint": h, "reason": "x-repo"}
+                for h in ("https://github.com/org/a", "https://github.com/org/b")
+            ]
+        }
+
+    deadlines: list[float] = []
+
+    def fake_clone(url, clone_root, **kwargs):
+        deadlines.append(kwargs["deadline"])
+        p = Path(clone_root)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    monkeypatch.setattr(refs_mod._llm, "call_json", fake_call_json)
+    monkeypatch.setattr(verify_module, "clone_additional_repo", fake_clone)
+    monkeypatch.setattr(
+        verify_module, "_build_preflight_text", lambda records: "comments"
+    )
+    _patch_token_manager(monkeypatch)
+
+    state = verify_module._RunState()
+    await verify_module._preflight_clone_requests(
+        records=[],
+        state=state,
+        config=config,
+        host="github.com",
+        run_dir=tmp_path,
+    )
+
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert 0 < deadlines[0] - time.monotonic() <= 10
+    assert len(state.additional_repos) == 2
 
 
 async def _run_preflight_with_extracted_refs(

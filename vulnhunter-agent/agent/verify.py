@@ -70,6 +70,7 @@ from .verify_post import (
     post_disposition,
 )
 from .verify_refs import extract_cross_repo_references
+from .clone import CloneDeadlineError
 from .verify_resolve import (
     ResolveError,
     authorized_token_path_prefixes,
@@ -912,6 +913,7 @@ async def _preflight_clone_requests(
             config.verify.repo_aliases, config.verify.token_path_prefixes
         ),
         max_additional_repos=config.verify.max_additional_repos,
+        clone_phase_deadline_seconds=config.verify.clone_phase_deadline_seconds,
     )
     logger.info(
         "Pre-flight resolved %d additional repo(s); %d ignored.",
@@ -985,6 +987,7 @@ def _process_clone_request(
     allowed_hosts: tuple[str, ...] = (),
     allowed_token_path_prefixes: tuple[str, ...] = (),
     max_additional_repos: int = VerifyConfig.max_additional_repos,
+    clone_phase_deadline_seconds: int = VerifyConfig.clone_phase_deadline_seconds,
 ) -> None:
     """Resolve the requested sources, cloning each that resolves and
     recording the rest as ignored.
@@ -1028,16 +1031,26 @@ def _process_clone_request(
     Resolvable references past the cap are not cloned but ARE recorded in
     ``state.ignored_hints`` (every spelling), so the R6 annotation tells
     the skill the verifier had no local access to them.
+
+    The cap alone still allows ``max_additional_repos`` x ``timeout_seconds``
+    of cloning. ``clone_phase_deadline_seconds`` bounds the whole phase: the
+    deadline is passed to every clone, where it limits both ``git clone`` and
+    the token scrub after it (see ``shallow_clone``). References there is no
+    time left to clone are handled like those past the cap (not cloned, every
+    spelling recorded in ``state.ignored_hints``).
     """
     additional_repos_dir.mkdir(parents=True, exist_ok=True)
     sources = payload.get("requested_sources", []) or []
+    deadline = time.monotonic() + clone_phase_deadline_seconds
     attempts = 0
     # repo identity -> outcome of the latest attempt: "ok", "failed", "capped"
+    # (skipped by the attempt cap or by the phase deadline)
     seen: dict[str, str] = {}
     # repo identity -> hints this call added to ignored_hints after a failed
     # clone, so they can be withdrawn if a later spelling clones.
     failed_hints: dict[str, list[str]] = {}
     skipped = 0
+    skipped_deadline = 0
     for entry in sources:
         hint = (entry or {}).get("repo_hint", "")
         if not hint or hint in state.ignored_hints:
@@ -1051,7 +1064,7 @@ def _process_clone_request(
                 hint,
             )
             continue
-        identity = repo_identity(url)
+        identity = repo_identity(url, case_insensitive_hosts=(github_host,))
         outcome = seen.get(identity)
         if outcome == "ok":
             # Already cloned under another spelling: nothing to do.
@@ -1072,9 +1085,15 @@ def _process_clone_request(
             state.ignored_hints.add(hint)
             skipped += 1
             continue
+        if time.monotonic() >= deadline:
+            # Clone phase deadline passed: same handling as the cap.
+            seen[identity] = "capped"
+            state.ignored_hints.add(hint)
+            skipped_deadline += 1
+            continue
         attempts += 1
         try:
-            clone_root = additional_repos_dir / _sanitize_clone_subdir(hint)
+            clone_root = additional_repos_dir / _clone_subdir(hint, identity)
             local = clone_additional_repo(
                 url,
                 clone_root,
@@ -1082,7 +1101,15 @@ def _process_clone_request(
                 github_host=github_host,
                 timeout_seconds=timeout_seconds,
                 allowed_token_path_prefixes=allowed_token_path_prefixes,
+                deadline=deadline,
             )
+        except CloneDeadlineError:
+            # Too little time left to start this one: no attempt was made.
+            attempts -= 1
+            seen[identity] = "capped"
+            state.ignored_hints.add(hint)
+            skipped_deadline += 1
+            continue
         except ResolveError as exc:
             seen[identity] = "failed"
             state.ignored_hints.add(hint)
@@ -1111,13 +1138,36 @@ def _process_clone_request(
             max_additional_repos,
             skipped,
         )
+    if skipped_deadline:
+        logger.warning(
+            "Cross-repo clone phase deadline reached (%ds); skipped %d "
+            "further distinct cross-repo reference(s) and recorded them as "
+            "ignored (R6).",
+            clone_phase_deadline_seconds,
+            skipped_deadline,
+        )
+
+
+def _clone_subdir(hint: str, identity: str) -> str:
+    """Name the checkout folder for one repository identity.
+
+    The readable part comes from the hint; the suffix is a SHA-256 prefix of
+    the identity, so two identities never share a folder. The suffix is
+    lowercase hex, so identities that differ only in case (``Org/Repo`` and
+    ``org/repo`` on a self-hosted forge) still get folders that differ on a
+    case-insensitive filesystem, and two long hints cut at the same 80
+    characters still differ.
+    """
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"{_sanitize_clone_subdir(hint)}-{digest}"
 
 
 def _sanitize_clone_subdir(hint: str) -> str:
-    """Build a filesystem-safe subdirectory name from a repo_hint.
+    """Build a filesystem-safe, readable folder name from a repo_hint.
 
-    The hint may be a URL, an alias key, or a path-like string. We
-    only need a stable, collision-free local name;
+    The hint may be a URL, an alias key, or a path-like string. The name
+    is not unique on its own (case and truncation can collide);
+    ``_clone_subdir`` adds the identity hash that makes it unique.
     ``clone_additional_repo`` re-derives the actual clone directory
     from the URL.
 
