@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from agent._url import inject_token, redact
+from agent._url import inject_token, is_sensitive_key, mask_sensitive_keys, redact
 
 
 # ---------------------------------------------------------------------------
@@ -212,3 +212,69 @@ def test_property_inject_only_modifies_matching_host(
         return  # skip the rare collision
     out = inject_token(url, token, expected)
     assert out == url
+
+
+# ---------------------------------------------------------------------------
+# is_sensitive_key / mask_sensitive_keys
+# ---------------------------------------------------------------------------
+
+
+class TestMaskSensitiveKeys:
+    @pytest.mark.parametrize(
+        "key", ["password", "client_secret", "X-Api-Key", "api_token", "Set-Cookie"]
+    )
+    def test_credential_named_keys(self, key: str) -> None:
+        assert is_sensitive_key(key)
+
+    @pytest.mark.parametrize(
+        "key", ["input_tokens", "token_endpoint", "vulnfix_key", "user", 1, None]
+    )
+    def test_other_keys(self, key: object) -> None:
+        assert not is_sensitive_key(key)
+
+    def test_masks_at_any_depth(self) -> None:
+        value = {
+            "user": "svc",
+            "password": "PLAIN",
+            "auth": {"api_token": "PLAIN", "scheme": "basic"},
+            "calls": [{"headers": {"X-Api-Key": "PLAIN"}}],
+        }
+        assert mask_sensitive_keys(value) == {
+            "user": "svc",
+            "password": "***",
+            "auth": {"api_token": "***", "scheme": "basic"},
+            "calls": [{"headers": {"X-Api-Key": "***"}}],
+        }
+
+    def test_list_and_tuple_under_credential_key_masked_by_element(self) -> None:
+        assert mask_sensitive_keys({"Set-Cookie": ["a=1", "b=2"]}) == {
+            "Set-Cookie": ["***", "***"]
+        }
+        assert mask_sensitive_keys({"tokens": 3, "api_keys": ("k1", "k2")}) == {
+            "tokens": 3,
+            "api_keys": ("***", "***"),
+        }
+
+    def test_dict_under_credential_key_judged_by_inner_keys(self) -> None:
+        # Same rule as the audit writer's _mask_sensitive.
+        assert mask_sensitive_keys(
+            {"client_secret": {"value": "PLAIN", "refresh_token": "PLAIN"}}
+        ) == {"client_secret": {"value": "PLAIN", "refresh_token": "***"}}
+
+    def test_empty_and_non_string_values_pass_through(self) -> None:
+        value = {"password": "", "token": None, "api_key": 0, "secret": False}
+        assert mask_sensitive_keys(value) == value
+
+    def test_bytes_under_credential_key_masked(self) -> None:
+        assert mask_sensitive_keys({"password": b"PLAIN"}) == {"password": "***"}
+
+    def test_input_is_not_modified(self) -> None:
+        inner = {"password": "PLAIN"}
+        value = {"auth": inner, "items": [inner]}
+        mask_sensitive_keys(value)
+        assert inner == {"password": "PLAIN"}
+        assert value == {"auth": inner, "items": [inner]}
+
+    @pytest.mark.parametrize("value", ["password=PLAIN", 7, None, b"x"])
+    def test_non_containers_returned_as_is(self, value: object) -> None:
+        assert mask_sensitive_keys(value) is value

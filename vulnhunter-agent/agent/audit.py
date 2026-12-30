@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, IO
 
+from ._url import is_sensitive_key as _is_sensitive_key
 from ._url import redact as _redact
 
 logger = logging.getLogger(__name__)
@@ -353,37 +354,8 @@ def _serialize(record: dict[str, Any]) -> str:
     return json.dumps(cleaned, sort_keys=True, separators=(",", ":"), default=str, ensure_ascii=False) + "\n"
 
 
-# CWE-532: redact() matches secrets by shape (``ghp_…``, ``Bearer …``), so a
-# bare secret under a credential-named key (``{"client_secret": "x"}``) has
-# nothing to match. Keys are normalized (lowercased, ``_``/``-`` dropped) and
-# matched exactly or by suffix, plus one substring (``privatekey``, so
-# ``private_key_pem`` is caught). Matching is never by a generic substring, so
-# usage fields such as ``input_tokens`` / ``token_endpoint`` / ``vulnfix_key``
-# are left alone. Accepted false positives: any string under a key ending in
-# e.g. ``token`` or ``secret`` is masked — including operator-named
-# ``repo_properties`` fields or a future ``next_page_token`` — so avoid such
-# names for non-secret audit metadata.
-_SENSITIVE_KEY_NAMES = frozenset(
-    {"authorization", "proxyauthorization", "cookie", "setcookie", "signingkey"}
-)
-_SENSITIVE_KEY_SUFFIXES = (
-    "secret", "secrets", "password", "passwords", "passwd", "passphrase",
-    "token", "apikey", "apikeys", "secretkey", "accesskey",
-    "credential", "credentials",
-)
-_SENSITIVE_KEY_SUBSTRINGS = ("privatekey",)
-
-
-def _is_sensitive_key(key: Any) -> bool:
-    """True if ``key`` names a credential field, by normalized exact/suffix/substring match."""
-    if not isinstance(key, str):
-        return False
-    norm = key.lower().replace("_", "").replace("-", "")
-    return (
-        norm in _SENSITIVE_KEY_NAMES
-        or norm.endswith(_SENSITIVE_KEY_SUFFIXES)
-        or any(sub in norm for sub in _SENSITIVE_KEY_SUBSTRINGS)
-    )
+# CWE-532: the key-name rules (``_is_sensitive_key``) live in ``_url.py``, next
+# to ``redact()``, so the streaming-event logger applies the same ones.
 
 
 def _mask_sensitive(value: Any) -> Any:
