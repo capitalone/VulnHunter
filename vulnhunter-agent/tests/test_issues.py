@@ -8,9 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent import issues as issues_mod
 from agent import issues_dedup as dedup_mod
@@ -62,7 +62,7 @@ def _finding(fid: str = "VULN-001", *, key: str = "abc12300000def00") -> Finding
 
 @pytest.fixture(autouse=True)
 def _stub_resolve_verify(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Force verify=True to avoid a str-verify deprecation in respx tests."""
+    """Force verify=True to avoid a str-verify deprecation in respx2 tests."""
     monkeypatch.setattr(issues_mod, "resolve_verify", lambda tls: True)
     monkeypatch.setattr(fetch_mod, "resolve_verify", lambda tls: True)
 
@@ -72,21 +72,21 @@ def _stub_resolve_verify(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+def _client() -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
         verify=True, timeout=10, headers=_github_default_headers()
     )
 
 
 class TestEnsureLabel:
-    @respx.mock
+    @respx2.mock
     async def test_existing_label_no_create(self) -> None:
-        get_route = respx.get(
+        get_route = respx2.get(
             "https://api.github.com/repos/o/r/labels/security"
-        ).mock(return_value=httpx.Response(200, json={"name": "security"}))
-        post_route = respx.post(
+        ).mock(return_value=httpx2.Response(200, json={"name": "security"}))
+        post_route = respx2.post(
             "https://api.github.com/repos/o/r/labels"
-        ).mock(return_value=httpx.Response(201, json={}))
+        ).mock(return_value=httpx2.Response(201, json={}))
         async with _client() as client:
             await _ensure_label(
                 client,
@@ -98,14 +98,14 @@ class TestEnsureLabel:
         assert get_route.called
         assert not post_route.called
 
-    @respx.mock
+    @respx2.mock
     async def test_missing_label_creates(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
-            return_value=httpx.Response(404, text="not found")
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
+            return_value=httpx2.Response(404, text="not found")
         )
-        post_route = respx.post(
+        post_route = respx2.post(
             "https://api.github.com/repos/o/r/labels"
-        ).mock(return_value=httpx.Response(201, json={}))
+        ).mock(return_value=httpx2.Response(201, json={}))
         async with _client() as client:
             await _ensure_label(
                 client,
@@ -116,10 +116,10 @@ class TestEnsureLabel:
             )
         assert post_route.called
 
-    @respx.mock
+    @respx2.mock
     async def test_unexpected_status_raises(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
-            return_value=httpx.Response(500, text="server error")
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
+            return_value=httpx2.Response(500, text="server error")
         )
         with pytest.raises(IssuesStageError, match="checking label"):
             async with _client() as client:
@@ -131,13 +131,13 @@ class TestEnsureLabel:
                     label="security",
                 )
 
-    @respx.mock
+    @respx2.mock
     async def test_create_failure_raises(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.post("https://api.github.com/repos/o/r/labels").mock(
-            return_value=httpx.Response(403, text="forbidden")
+        respx2.post("https://api.github.com/repos/o/r/labels").mock(
+            return_value=httpx2.Response(403, text="forbidden")
         )
         with pytest.raises(IssuesStageError, match="creating label"):
             async with _client() as client:
@@ -149,14 +149,14 @@ class TestEnsureLabel:
                     label="security",
                 )
 
-    @respx.mock
+    @respx2.mock
     async def test_uses_default_color_for_unknown_label(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/labels/custom-x").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/o/r/labels/custom-x").mock(
+            return_value=httpx2.Response(404)
         )
-        post_route = respx.post(
+        post_route = respx2.post(
             "https://api.github.com/repos/o/r/labels"
-        ).mock(return_value=httpx.Response(201, json={}))
+        ).mock(return_value=httpx2.Response(201, json={}))
         async with _client() as client:
             await _ensure_label(
                 client,
@@ -168,13 +168,13 @@ class TestEnsureLabel:
         body = post_route.calls.last.request.read().decode()
         assert "ededed" in body  # _DEFAULT_LABEL_COLOR
 
-    @respx.mock
+    @respx2.mock
     async def test_url_encodes_label_with_special_chars(self) -> None:
         # Labels can contain spaces; the GET path must URL-encode the
         # label so the request hits the right endpoint.
-        respx.get(
+        respx2.get(
             "https://api.github.com/repos/o/r/labels/needs%20triage"
-        ).mock(return_value=httpx.Response(200, json={"name": "needs triage"}))
+        ).mock(return_value=httpx2.Response(200, json={"name": "needs triage"}))
         async with _client() as client:
             await _ensure_label(
                 client,
@@ -184,18 +184,18 @@ class TestEnsureLabel:
                 label="needs triage",
             )
 
-    @respx.mock
+    @respx2.mock
     async def test_concurrent_create_422_returns_ok(self) -> None:
         # Race: another run created the label between our GET (404) and
         # our POST (422 already_exists). Re-GET sees it and we proceed.
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
             side_effect=[
-                httpx.Response(404),
-                httpx.Response(200, json={"name": "security"}),
+                httpx2.Response(404),
+                httpx2.Response(200, json={"name": "security"}),
             ]
         )
-        respx.post("https://api.github.com/repos/o/r/labels").mock(
-            return_value=httpx.Response(
+        respx2.post("https://api.github.com/repos/o/r/labels").mock(
+            return_value=httpx2.Response(
                 422,
                 json={
                     "message": "Validation Failed",
@@ -218,15 +218,15 @@ class TestEnsureLabel:
                 label="security",
             )
 
-    @respx.mock
+    @respx2.mock
     async def test_422_without_label_existing_still_raises(self) -> None:
         # 422 from POST + re-GET 404 means it's a real validation
         # failure (not a race), so we must still surface it.
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.post("https://api.github.com/repos/o/r/labels").mock(
-            return_value=httpx.Response(422, text="bad color")
+        respx2.post("https://api.github.com/repos/o/r/labels").mock(
+            return_value=httpx2.Response(422, text="bad color")
         )
         with pytest.raises(IssuesStageError, match="creating label"):
             async with _client() as client:
@@ -257,7 +257,7 @@ class TestEnsureAllLabels:
                 verify=True,
             )
 
-    @respx.mock
+    @respx2.mock
     async def test_creates_each_missing_label(
         self, populated_agent_config: Any
     ) -> None:
@@ -265,14 +265,14 @@ class TestEnsureAllLabels:
             populated_agent_config,
             github=replace(populated_agent_config.github, scan_token="t"),
         )
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
+            return_value=httpx2.Response(404)
         )
-        respx.get("https://api.github.com/repos/o/r/labels/vulnhunter").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/repos/o/r/labels/vulnhunter").mock(
+            return_value=httpx2.Response(404)
         )
-        post = respx.post("https://api.github.com/repos/o/r/labels").mock(
-            return_value=httpx.Response(201, json={})
+        post = respx2.post("https://api.github.com/repos/o/r/labels").mock(
+            return_value=httpx2.Response(201, json={})
         )
         await _ensure_all_labels(
             target_repo_url="https://github.com/o/r",
@@ -288,10 +288,10 @@ class TestEnsureAllLabels:
 
 
 class TestCreateIssue:
-    @respx.mock
+    @respx2.mock
     async def test_201_returns_url(self) -> None:
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/42"}
             )
         )
@@ -307,12 +307,12 @@ class TestCreateIssue:
             )
         assert url == "https://github.com/o/r/issues/42"
 
-    @respx.mock
+    @respx2.mock
     async def test_201_without_html_url_raises(self) -> None:
         # Defensive: if GitHub ever returns 201 without html_url, we'd
         # rather fail loud than store an empty URL in the summary.
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(201, json={})
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(201, json={})
         )
         with pytest.raises(IssuePostError, match="no html_url"):
             async with _client() as client:
@@ -326,7 +326,7 @@ class TestCreateIssue:
                     labels=["security"],
                 )
 
-    @respx.mock
+    @respx2.mock
     async def test_5xx_retries_then_succeeds(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -334,12 +334,12 @@ class TestCreateIssue:
             return None
 
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
-        route = respx.post(
+        route = respx2.post(
             "https://api.github.com/repos/o/r/issues"
         ).mock(
             side_effect=[
-                httpx.Response(503, text="busy"),
-                httpx.Response(
+                httpx2.Response(503, text="busy"),
+                httpx2.Response(
                     201, json={"html_url": "https://github.com/o/r/issues/9"}
                 ),
             ]
@@ -357,18 +357,18 @@ class TestCreateIssue:
         assert url == "https://github.com/o/r/issues/9"
         assert route.call_count == 2
 
-    @respx.mock
+    @respx2.mock
     async def test_429_retries(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _no_sleep(_seconds: float) -> None:
             return None
 
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
-        route = respx.post(
+        route = respx2.post(
             "https://api.github.com/repos/o/r/issues"
         ).mock(
             side_effect=[
-                httpx.Response(429, text="rate"),
-                httpx.Response(201, json={"html_url": "u"}),
+                httpx2.Response(429, text="rate"),
+                httpx2.Response(201, json={"html_url": "u"}),
             ]
         )
         async with _client() as client:
@@ -384,7 +384,7 @@ class TestCreateIssue:
         assert out == "u"
         assert route.call_count == 2
 
-    @respx.mock
+    @respx2.mock
     async def test_retry_log_emitted_when_log_retries_true(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -398,10 +398,10 @@ class TestCreateIssue:
             return None
 
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
             side_effect=[
-                httpx.Response(429, text="rate"),
-                httpx.Response(201, json={"html_url": "u"}),
+                httpx2.Response(429, text="rate"),
+                httpx2.Response(201, json={"html_url": "u"}),
             ]
         )
         with caplog.at_level(_logging.INFO, logger="agent.issues"):
@@ -421,7 +421,7 @@ class TestCreateIssue:
         assert "429" in msgs
         assert "finding-XYZ" in msgs
 
-    @respx.mock
+    @respx2.mock
     async def test_retry_log_silent_when_log_retries_false(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -435,10 +435,10 @@ class TestCreateIssue:
             return None
 
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
             side_effect=[
-                httpx.Response(429, text="rate"),
-                httpx.Response(201, json={"html_url": "u"}),
+                httpx2.Response(429, text="rate"),
+                httpx2.Response(201, json={"html_url": "u"}),
             ]
         )
         with caplog.at_level(_logging.INFO, logger="agent.issues"):
@@ -456,7 +456,7 @@ class TestCreateIssue:
         msgs = "\n".join(r.getMessage() for r in caplog.records)
         assert "retrying once" not in msgs
 
-    @respx.mock
+    @respx2.mock
     async def test_4xx_no_retry_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -464,9 +464,9 @@ class TestCreateIssue:
             return None
 
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
-        route = respx.post(
+        route = respx2.post(
             "https://api.github.com/repos/o/r/issues"
-        ).mock(return_value=httpx.Response(422, text="bad"))
+        ).mock(return_value=httpx2.Response(422, text="bad"))
         with pytest.raises(IssuePostError, match="422"):
             async with _client() as client:
                 await _create_issue(
@@ -480,7 +480,7 @@ class TestCreateIssue:
                 )
         assert route.call_count == 1  # no retry on 4xx
 
-    @respx.mock
+    @respx2.mock
     async def test_5xx_persistent_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -488,8 +488,8 @@ class TestCreateIssue:
             return None
 
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(500, text="down")
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(500, text="down")
         )
         with pytest.raises(IssuePostError, match="500"):
             async with _client() as client:
@@ -665,7 +665,7 @@ class TestPostIssues:
             issues=replace(base.issues, notify_clean_scan=False),
         )
 
-    @respx.mock
+    @respx2.mock
     async def test_no_findings_short_circuits(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -689,16 +689,16 @@ class TestPostIssues:
         assert out.clean_scan is None
 
     def _stub_labels_existing(self) -> None:
-        respx.get("https://api.github.com/repos/o/r/labels/security").mock(
-            return_value=httpx.Response(200, json={"name": "security"})
+        respx2.get("https://api.github.com/repos/o/r/labels/security").mock(
+            return_value=httpx2.Response(200, json={"name": "security"})
         )
-        respx.get(
+        respx2.get(
             "https://api.github.com/repos/o/r/labels/vulnhunter"
         ).mock(
-            return_value=httpx.Response(200, json={"name": "vulnhunter"})
+            return_value=httpx2.Response(200, json={"name": "vulnhunter"})
         )
 
-    @respx.mock
+    @respx2.mock
     async def test_skips_duplicates(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -730,7 +730,7 @@ class TestPostIssues:
         assert out.skipped[0].via == "key"
         assert not out.posted
 
-    @respx.mock
+    @respx2.mock
     async def test_posts_non_duplicate(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -738,8 +738,8 @@ class TestPostIssues:
         tmp_path: Path,
     ) -> None:
         self._stub_labels_existing()
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/9"}
             )
         )
@@ -766,7 +766,7 @@ class TestPostIssues:
         assert not out.failed
         assert not out.any_failed
 
-    @respx.mock
+    @respx2.mock
     async def test_post_failure_continues_to_next_finding(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -775,12 +775,12 @@ class TestPostIssues:
     ) -> None:
         self._stub_labels_existing()
         # First POST fails (422, no retry); second succeeds (201).
-        respx.post(
+        respx2.post(
             "https://api.github.com/repos/o/r/issues"
         ).mock(
             side_effect=[
-                httpx.Response(422, text="bad"),
-                httpx.Response(201, json={"html_url": "u2"}),
+                httpx2.Response(422, text="bad"),
+                httpx2.Response(201, json={"html_url": "u2"}),
             ]
         )
         f1 = _finding("VULN-001", key="k1")
@@ -863,10 +863,10 @@ class TestCleanScanNotice:
         monkeypatch.setattr(extract_mod, "extract_findings", _fake_extract)
 
     def _stub_label_exists(self) -> None:
-        respx.get(
+        respx2.get(
             f"https://api.github.com/repos/o/r/labels/{self._CLEAN_LABEL_ENC}"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200, json={"name": "VulnHunter: clean-scan"}
             )
         )
@@ -902,7 +902,7 @@ class TestCleanScanNotice:
 
     # ---- happy paths -----------------------------------------------------
 
-    @respx.mock
+    @respx2.mock
     async def test_creates_and_closes_receipt_when_no_open_exists(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -914,16 +914,16 @@ class TestCleanScanNotice:
         monkeypatch.setattr(
             fetch_mod, "fetch_open_issues_with_label", lambda *a, **k: []
         )
-        post_route = respx.post(
+        post_route = respx2.post(
             "https://api.github.com/repos/o/r/issues"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/42"}
             )
         )
-        patch_route = respx.patch(
+        patch_route = respx2.patch(
             "https://api.github.com/repos/o/r/issues/42"
-        ).mock(return_value=httpx.Response(200, json={"state": "closed"}))
+        ).mock(return_value=httpx2.Response(200, json={"state": "closed"}))
         writer = self._audit_writer(tmp_path)
 
         out = await post_issues(
@@ -960,7 +960,7 @@ class TestCleanScanNotice:
         # notes is dropped by _clean when empty; None on happy path.
         assert event.get("notes") is None
 
-    @respx.mock
+    @respx2.mock
     async def test_appends_comment_when_open_receipt_exists(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -981,17 +981,17 @@ class TestCleanScanNotice:
             "fetch_open_issues_with_label",
             lambda *a, **k: [existing],
         )
-        comment_route = respx.post(
+        comment_route = respx2.post(
             "https://api.github.com/repos/o/r/issues/7/comments"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 201,
                 json={
                     "html_url": "https://github.com/o/r/issues/7#issuecomment-1"
                 },
             )
         )
-        issue_post_route = respx.post(
+        issue_post_route = respx2.post(
             "https://api.github.com/repos/o/r/issues"
         )
         writer = self._audit_writer(tmp_path)
@@ -1024,7 +1024,7 @@ class TestCleanScanNotice:
         assert event["github_issue_url"] == "https://github.com/o/r/issues/7"
         assert event["notes"] == "append: https://github.com/o/r/issues/7"
 
-    @respx.mock
+    @respx2.mock
     async def test_appends_to_lowest_numbered_when_multiple_opens(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1049,15 +1049,15 @@ class TestCleanScanNotice:
         monkeypatch.setattr(
             fetch_mod, "fetch_open_issues_with_label", lambda *a, **k: strays
         )
-        comment_route = respx.post(
+        comment_route = respx2.post(
             "https://api.github.com/repos/o/r/issues/3/comments"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/3#c"}
             )
         )
         # If the tiebreak regressed to max/first-in-list, these would
-        # get hit; leave them unmocked so respx would blow up.
+        # get hit; leave them unmocked so respx2 would blow up.
         writer = self._audit_writer(tmp_path)
 
         with caplog.at_level(logging.WARNING, logger="agent.issues"):
@@ -1088,7 +1088,7 @@ class TestCleanScanNotice:
         assert "#3" in msg
         assert "[17, 42]" in msg
 
-    @respx.mock
+    @respx2.mock
     async def test_close_back_failure_leaves_issue_open(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1100,8 +1100,8 @@ class TestCleanScanNotice:
         monkeypatch.setattr(
             fetch_mod, "fetch_open_issues_with_label", lambda *a, **k: []
         )
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/99"}
             )
         )
@@ -1109,12 +1109,12 @@ class TestCleanScanNotice:
         # _close_issue burns its one retry, then raises. Assert the
         # retry actually happened — a regression that skips the retry
         # would silently pass otherwise.
-        patch_route = respx.patch(
+        patch_route = respx2.patch(
             "https://api.github.com/repos/o/r/issues/99"
         ).mock(
             side_effect=[
-                httpx.Response(500, text="boom"),
-                httpx.Response(500, text="boom"),
+                httpx2.Response(500, text="boom"),
+                httpx2.Response(500, text="boom"),
             ]
         )
         # Silence the 30s retry sleep so the test runs in milliseconds.
@@ -1159,8 +1159,8 @@ class TestCleanScanNotice:
     ) -> None:
         """notify_clean_scan=False → no HTTP, no audit event, clean_scan=None.
 
-        respx is deliberately NOT enabled: any HTTP attempt would raise
-        because httpx has no mock backing.
+        respx2 is deliberately NOT enabled: any HTTP attempt would raise
+        because httpx2 has no mock backing.
         """
         self._stub_zero_findings(monkeypatch)
         writer = self._audit_writer(tmp_path)
@@ -1221,7 +1221,7 @@ class TestCleanScanNotice:
             content = audit_path.read_text()
             assert "clean_scan_notified" not in content
 
-    @respx.mock
+    @respx2.mock
     async def test_label_ensure_transport_failure_downgrades_to_skipped(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1230,13 +1230,13 @@ class TestCleanScanNotice:
     ) -> None:
         """Transport failure on label ensure → skipped, not stage failure.
 
-        Guards HIGH review finding #1: httpx.RequestError used to
+        Guards HIGH review finding #1: httpx2.RequestError used to
         escape the try/except and fail the whole issues stage.
         """
         self._stub_zero_findings(monkeypatch)
-        respx.get(
+        respx2.get(
             f"https://api.github.com/repos/o/r/labels/{self._CLEAN_LABEL_ENC}"
-        ).mock(side_effect=httpx.ConnectError("dns down"))
+        ).mock(side_effect=httpx2.ConnectError("dns down"))
         # If containment regressed, this call would raise and
         # post_issues would abort with an unhandled exception.
         writer = self._audit_writer(tmp_path)
@@ -1262,7 +1262,7 @@ class TestCleanScanNotice:
             content = audit_path.read_text()
             assert "clean_scan_notified" not in content
 
-    @respx.mock
+    @respx2.mock
     async def test_open_issue_lookup_failure_downgrades_to_skipped(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1292,7 +1292,7 @@ class TestCleanScanNotice:
         assert out.clean_scan.mode == "skipped"
         assert "open-issue lookup failed" in out.clean_scan.note
 
-    @respx.mock
+    @respx2.mock
     async def test_comment_post_failure_preserves_existing_url(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1321,12 +1321,12 @@ class TestCleanScanNotice:
             lambda *a, **k: [existing],
         )
         # POST fails twice (retry + final).
-        respx.post(
+        respx2.post(
             "https://api.github.com/repos/o/r/issues/7/comments"
         ).mock(
             side_effect=[
-                httpx.Response(500, text="boom"),
-                httpx.Response(500, text="boom"),
+                httpx2.Response(500, text="boom"),
+                httpx2.Response(500, text="boom"),
             ]
         )
         monkeypatch.setattr(issues_mod.asyncio, "sleep", _no_sleep)
@@ -1346,7 +1346,7 @@ class TestCleanScanNotice:
         assert out.clean_scan.url == "https://github.com/o/r/issues/7"
         assert "comment POST failed" in out.clean_scan.note
 
-    @respx.mock
+    @respx2.mock
     async def test_issue_post_failure_downgrades_to_skipped(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1359,10 +1359,10 @@ class TestCleanScanNotice:
         monkeypatch.setattr(
             fetch_mod, "fetch_open_issues_with_label", lambda *a, **k: []
         )
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
             side_effect=[
-                httpx.Response(500, text="boom"),
-                httpx.Response(500, text="boom"),
+                httpx2.Response(500, text="boom"),
+                httpx2.Response(500, text="boom"),
             ]
         )
         # PATCH route: register but leave unmocked-side-effect so a
@@ -1384,7 +1384,7 @@ class TestCleanScanNotice:
         assert out.clean_scan.url == ""
         assert "issue POST failed" in out.clean_scan.note
 
-    @respx.mock
+    @respx2.mock
     async def test_empty_commit_sha_still_produces_receipt(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1402,15 +1402,15 @@ class TestCleanScanNotice:
         monkeypatch.setattr(
             fetch_mod, "fetch_open_issues_with_label", lambda *a, **k: []
         )
-        post_route = respx.post(
+        post_route = respx2.post(
             "https://api.github.com/repos/o/r/issues"
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/1"}
             )
         )
-        respx.patch("https://api.github.com/repos/o/r/issues/1").mock(
-            return_value=httpx.Response(200, json={"state": "closed"})
+        respx2.patch("https://api.github.com/repos/o/r/issues/1").mock(
+            return_value=httpx2.Response(200, json={"state": "closed"})
         )
 
         out = await post_issues(
@@ -1432,7 +1432,7 @@ class TestCleanScanNotice:
         # Sanity: it did not accidentally render "None" or similar.
         assert "None" not in post_body
 
-    @respx.mock
+    @respx2.mock
     async def test_malformed_issue_url_treated_as_close_back_failure(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1452,13 +1452,13 @@ class TestCleanScanNotice:
         monkeypatch.setattr(
             fetch_mod, "fetch_open_issues_with_label", lambda *a, **k: []
         )
-        respx.post("https://api.github.com/repos/o/r/issues").mock(
-            return_value=httpx.Response(
+        respx2.post("https://api.github.com/repos/o/r/issues").mock(
+            return_value=httpx2.Response(
                 201, json={"html_url": "https://github.com/o/r/issues/oops"}
             )
         )
         # If the parse failure regressed to a fallback issue_number=0,
-        # PATCH would hit /issues/0 — leave that route unmocked so respx
+        # PATCH would hit /issues/0 — leave that route unmocked so respx2
         # blows up rather than silently masking the regression.
 
         out = await post_issues(

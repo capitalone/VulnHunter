@@ -38,8 +38,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Strip env vars that would otherwise leak into the test process.
 
     - VULNHUNT_*: agent config, must start from a known state.
-    - *_PROXY / NO_PROXY: httpx auto-picks these up; if the dev shell has
-      a SOCKS proxy configured, every respx-mocked test would try to
+    - *_PROXY / NO_PROXY: httpx2 auto-picks these up; if the dev shell has
+      a SOCKS proxy configured, every respx2-mocked test would try to
       route through it and fail with "socksio not installed".
     """
     for key in list(os.environ):

@@ -17,7 +17,7 @@ import pytest
 from agent.config import AgentConfig, GitHubConfig
 from agent.token_client import BrokerTokenAuth, get_github_token
 
-import httpx
+import httpx2
 
 
 def _gh(
@@ -188,7 +188,7 @@ class TestBrokerMode:
 
 class TestBrokerTokenAuth:
     """Pins the no-cache contract at the *request* boundary, not just the
-    function-call boundary. Without this, an httpx session that captured
+    function-call boundary. Without this, an httpx2 session that captured
     the token once in a long-lived ``headers`` dict would keep using a
     stale token after the wrapper daemon's refresh.
     """
@@ -203,7 +203,7 @@ class TestBrokerTokenAuth:
         auth = BrokerTokenAuth("scan", cfg)
 
         # First request: file has tok_v1.
-        req1 = httpx.Request("GET", "https://api.github.com/octocat")
+        req1 = httpx2.Request("GET", "https://api.github.com/octocat")
         gen = auth.auth_flow(req1)
         next(gen)
         assert req1.headers["Authorization"] == "Bearer tok_v1"
@@ -212,7 +212,7 @@ class TestBrokerTokenAuth:
         _write_broker(tmp_path, "scan", "tok_v2_refreshed")
 
         # Second request: file now has tok_v2. Auth must pick it up.
-        req2 = httpx.Request("POST", "https://api.github.com/octocat/issues")
+        req2 = httpx2.Request("POST", "https://api.github.com/octocat/issues")
         gen = auth.auth_flow(req2)
         next(gen)
         assert req2.headers["Authorization"] == "Bearer tok_v2_refreshed"
@@ -227,7 +227,7 @@ class TestBrokerTokenAuth:
         cfg = agent_config(github=_gh(broker_token_dir=str(tmp_path)))
         auth = BrokerTokenAuth("scan", cfg)
 
-        req = httpx.Request("GET", "https://api.github.com/octocat")
+        req = httpx2.Request("GET", "https://api.github.com/octocat")
         req.headers["Authorization"] = "Bearer STALE"
         gen = auth.auth_flow(req)
         next(gen)
@@ -241,7 +241,7 @@ class TestBrokerTokenAuth:
         token (no file read, no broker dependency)."""
         cfg = agent_config(github=_gh(scan_token="pat_literal"))
         auth = BrokerTokenAuth("scan", cfg)
-        req = httpx.Request("GET", "https://api.github.com/octocat")
+        req = httpx2.Request("GET", "https://api.github.com/octocat")
         next(auth.auth_flow(req))
         assert req.headers["Authorization"] == "Bearer pat_literal"
 
@@ -254,6 +254,6 @@ class TestBrokerTokenAuth:
         _write_broker(tmp_path, "scan", "scan_tok")
         cfg = agent_config(github=_gh(broker_token_dir=str(tmp_path)))
         auth = BrokerTokenAuth("reports", cfg)
-        req = httpx.Request("GET", "https://api.github.com/repos")
+        req = httpx2.Request("GET", "https://api.github.com/repos")
         next(auth.auth_flow(req))
         assert req.headers["Authorization"] == "Bearer reports_tok"

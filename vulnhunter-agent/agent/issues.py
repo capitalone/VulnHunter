@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2
 
 from . import audit as _audit
 from . import audit_extract as _audit_extract
@@ -217,7 +217,7 @@ _MAX_STRAYS_IN_LOG = 5
 
 
 async def _ensure_label(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     *,
     api: str,
     owner: str,
@@ -294,7 +294,7 @@ async def _ensure_all_labels(
     owner, name = parse_owner_repo(target_repo_url)
     api = api_base(config.github.host)
     timeout = config.issues.request_timeout_seconds
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         verify=verify,
         timeout=timeout,
         headers=_github_default_headers(),
@@ -307,7 +307,7 @@ async def _ensure_all_labels(
 
 
 async def _create_issue(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     *,
     api: str,
     owner: str,
@@ -359,7 +359,7 @@ async def _create_issue(
 
 
 async def _close_issue(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     *,
     api: str,
     owner: str,
@@ -402,7 +402,7 @@ async def _close_issue(
 
 
 async def _post_issue_comment(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     *,
     api: str,
     owner: str,
@@ -568,7 +568,7 @@ async def _post_clean_scan_notice(
     stage or the run.
 
     Belt-and-suspenders exception handling: each protocol step catches
-    its own domain error class **and** ``httpx.RequestError`` so
+    its own domain error class **and** ``httpx2.RequestError`` so
     transport failures (DNS, TLS reset, timeout) are classified with a
     meaningful ``note`` field. The outer ``except Exception`` is the
     absolute last-line defense — any exception we didn't foresee
@@ -650,7 +650,7 @@ async def _post_clean_scan_notice_inner(
     # must downgrade to a skipped outcome — design §2 forbids receipt
     # failures from tipping the issues-stage exit code.
     try:
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             verify=verify,
             timeout=timeout,
             headers=_github_default_headers(),
@@ -665,7 +665,7 @@ async def _post_clean_scan_notice_inner(
                 description=_CLEAN_SCAN_LABEL_DESCRIPTION,
                 color=_CLEAN_SCAN_LABEL_COLOR,
             )
-    except (IssuesStageError, httpx.RequestError) as exc:
+    except (IssuesStageError, httpx2.RequestError) as exc:
         logger.warning("Clean-scan label ensure failed: %s", exc)
         return CleanScanOutcome(
             url="",
@@ -682,7 +682,7 @@ async def _post_clean_scan_notice_inner(
             config=config,
             log_retries=config.logging.retries,
         )
-    except (issues_fetch.IssuesFetchError, httpx.RequestError) as exc:
+    except (issues_fetch.IssuesFetchError, httpx2.RequestError) as exc:
         logger.warning("Clean-scan open-issue lookup failed: %s", exc)
         return CleanScanOutcome(
             url="",
@@ -691,7 +691,7 @@ async def _post_clean_scan_notice_inner(
             note=f"open-issue lookup failed: {exc}",
         )
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         verify=verify,
         timeout=timeout,
         headers=_github_default_headers(),
@@ -732,7 +732,7 @@ async def _post_clean_scan_notice_inner(
                     body=comment_body,
                     log_retries=config.logging.retries,
                 )
-            except (IssuePostError, httpx.RequestError) as exc:
+            except (IssuePostError, httpx2.RequestError) as exc:
                 logger.warning(
                     "Clean-scan comment POST on #%d failed: %s",
                     target.number,
@@ -777,7 +777,7 @@ async def _post_clean_scan_notice_inner(
                 labels=[label],
                 log_retries=config.logging.retries,
             )
-        except (IssuePostError, httpx.RequestError) as exc:
+        except (IssuePostError, httpx2.RequestError) as exc:
             logger.warning("Clean-scan issue POST failed: %s", exc)
             return CleanScanOutcome(
                 url="",
@@ -799,7 +799,7 @@ async def _post_clean_scan_notice_inner(
                 number=issue_number,
                 log_retries=config.logging.retries,
             )
-        except (IssuePostError, httpx.RequestError) as exc:
+        except (IssuePostError, httpx2.RequestError) as exc:
             logger.error(
                 "Clean-scan close-back on %s failed; issue left open: %s",
                 issue_url,
@@ -933,7 +933,7 @@ async def post_issues(
     api = api_base(config.github.host)
     timeout = config.issues.request_timeout_seconds
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         verify=verify,
         timeout=timeout,
         headers=_github_default_headers(),

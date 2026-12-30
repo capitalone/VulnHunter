@@ -1,7 +1,7 @@
 """Unit tests for ``agent/verify_post.py``.
 
 The state machine and HTTP behavior is exercised end-to-end against
-a respx mock — no live GitHub. Tests cover the four verdict
+a respx2 mock — no live GitHub. Tests cover the four verdict
 trajectories (FIXED, NOT_FIXED, PARTIAL, INCONCLUSIVE) plus
 INVALID_INPUT, body-tampering archival posting, the ``--no-reopen``
 override, and the clone-request give-up path.
@@ -9,9 +9,9 @@ override, and the clone-request give-up path.
 
 from __future__ import annotations
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent._github_verify import GitHubVerifyError, IssueRef, make_client
 from agent.verify_post import (
@@ -40,7 +40,7 @@ def test_should_reopen_unknown_verdict() -> None:
     assert should_reopen("SOMETHING_NEW") is False
 
 
-# ---------- respx scaffolding ------------------------------------------------
+# ---------- respx2 scaffolding ------------------------------------------------
 
 
 HOST = "github.com"
@@ -69,10 +69,10 @@ def _comment_response(comment_id: int = 1) -> dict:
 
 @pytest.mark.asyncio
 async def test_post_disposition_fixed_posts_only_comment(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response(101))
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response(101))
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -90,7 +90,7 @@ async def test_post_disposition_fixed_posts_only_comment(
     assert result.reopened is False
     assert result.archival_comment_url == ""
     # Exactly one POST to /comments (the verdict comment); no PATCH.
-    assert len(respx_mock.calls) == 1
+    assert len(respx2_mock.calls) == 1
 
 
 # ---------- post_disposition: NOT_FIXED → reopen ---------------------------
@@ -98,13 +98,13 @@ async def test_post_disposition_fixed_posts_only_comment(
 
 @pytest.mark.asyncio
 async def test_post_disposition_not_fixed_reopens(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response(102))
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response(102))
     )
-    respx_mock.patch(_issue_url(42)).mock(
-        return_value=httpx.Response(200, json={"state": "open"})
+    respx2_mock.patch(_issue_url(42)).mock(
+        return_value=httpx2.Response(200, json={"state": "open"})
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -120,7 +120,7 @@ async def test_post_disposition_not_fixed_reopens(
     assert result.verdict == "NOT_FIXED"
     assert result.reopened is True
     # 1 comment + 1 reopen patch.
-    assert len(respx_mock.calls) == 2
+    assert len(respx2_mock.calls) == 2
 
 
 # ---------- post_disposition: PARTIAL / INCONCLUSIVE → reopen --------------
@@ -129,13 +129,13 @@ async def test_post_disposition_not_fixed_reopens(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verdict", ["PARTIAL", "INCONCLUSIVE"])
 async def test_post_disposition_partial_and_inconclusive_reopen(
-    respx_mock: respx.MockRouter, verdict: str
+    respx2_mock: respx2.MockRouter, verdict: str
 ) -> None:
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response())
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response())
     )
-    respx_mock.patch(_issue_url(42)).mock(
-        return_value=httpx.Response(200, json={"state": "open"})
+    respx2_mock.patch(_issue_url(42)).mock(
+        return_value=httpx2.Response(200, json={"state": "open"})
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -156,10 +156,10 @@ async def test_post_disposition_partial_and_inconclusive_reopen(
 
 @pytest.mark.asyncio
 async def test_post_disposition_invalid_input_leaves_closed(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response())
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response())
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -173,7 +173,7 @@ async def test_post_disposition_invalid_input_leaves_closed(
             original_body="",
         )
     assert result.reopened is False
-    assert len(respx_mock.calls) == 1  # comment only, no PATCH
+    assert len(respx2_mock.calls) == 1  # comment only, no PATCH
 
 
 # ---------- body-tampering archival comment --------------------------------
@@ -181,18 +181,18 @@ async def test_post_disposition_invalid_input_leaves_closed(
 
 @pytest.mark.asyncio
 async def test_post_disposition_with_body_tampered_posts_archival(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
     captured_bodies: list[str] = []
 
-    def capture(request: httpx.Request) -> httpx.Response:
+    def capture(request: httpx2.Request) -> httpx2.Response:
         import json
 
         payload = json.loads(request.content)
         captured_bodies.append(payload["body"])
-        return httpx.Response(201, json=_comment_response(len(captured_bodies)))
+        return httpx2.Response(201, json=_comment_response(len(captured_bodies)))
 
-    respx_mock.post(_comments_url(42)).mock(side_effect=capture)
+    respx2_mock.post(_comments_url(42)).mock(side_effect=capture)
     async with make_client("tok") as client:
         result = await post_disposition(
             client,
@@ -221,10 +221,10 @@ async def test_post_disposition_with_body_tampered_posts_archival(
 
 @pytest.mark.asyncio
 async def test_post_disposition_no_archival_when_body_not_tampered(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response())
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response())
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -238,7 +238,7 @@ async def test_post_disposition_no_archival_when_body_not_tampered(
             original_body="(would not be posted)",
         )
     assert result.archival_comment_url == ""
-    assert len(respx_mock.calls) == 1
+    assert len(respx2_mock.calls) == 1
 
 
 # ---------- --no-reopen override -------------------------------------------
@@ -246,13 +246,13 @@ async def test_post_disposition_no_archival_when_body_not_tampered(
 
 @pytest.mark.asyncio
 async def test_post_disposition_no_reopen_suppresses_reopen(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response())
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response())
     )
     # No PATCH route registered — if the code tried to reopen, the
-    # respx mock would raise ALL_MOCKED_ASSERTION.
+    # respx2 mock would raise ALL_MOCKED_ASSERTION.
     async with make_client("tok") as client:
         result = await post_disposition(
             client,
@@ -291,7 +291,7 @@ async def test_post_disposition_refuses_empty_comment() -> None:
 
 
 def _fast_sleep_monkeypatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The httpx retry layer sleeps 30s between retries by default.
+    """The httpx2 retry layer sleeps 30s between retries by default.
     Make it instant so a 5xx failure path completes in milliseconds."""
     import asyncio as _asyncio
 
@@ -303,7 +303,7 @@ def _fast_sleep_monkeypatch(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_post_disposition_reopen_failure_sets_flag(
-    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    respx2_mock: respx2.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the verdict comment lands but the reopen PATCH fails,
     the returned PostResult has ``reopen_failed=True`` and the
@@ -311,11 +311,11 @@ async def test_post_disposition_reopen_failure_sets_flag(
     raise — the orchestrator distinguishes this from a hard
     comment-post failure via the flag."""
     _fast_sleep_monkeypatch(monkeypatch)
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(201, json=_comment_response(7))
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(201, json=_comment_response(7))
     )
-    respx_mock.patch(_issue_url(42)).mock(
-        return_value=httpx.Response(500, json={"message": "reopen boom"})
+    respx2_mock.patch(_issue_url(42)).mock(
+        return_value=httpx2.Response(500, json={"message": "reopen boom"})
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -336,7 +336,7 @@ async def test_post_disposition_reopen_failure_sets_flag(
 
 @pytest.mark.asyncio
 async def test_post_disposition_archival_failure_sets_flag(
-    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    respx2_mock: respx2.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the verdict comment lands but the archival comment fails,
     archival_failed is True and the verdict_comment_url is still
@@ -345,15 +345,15 @@ async def test_post_disposition_archival_failure_sets_flag(
 
     call_count = {"n": 0}
 
-    def post_handler(request: httpx.Request) -> httpx.Response:
+    def post_handler(request: httpx2.Request) -> httpx2.Response:
         call_count["n"] += 1
         if call_count["n"] == 1:
             # Verdict comment lands.
-            return httpx.Response(201, json=_comment_response(call_count["n"]))
+            return httpx2.Response(201, json=_comment_response(call_count["n"]))
         # Archival comment fails.
-        return httpx.Response(500, json={"message": "archival boom"})
+        return httpx2.Response(500, json={"message": "archival boom"})
 
-    respx_mock.post(_comments_url(42)).mock(side_effect=post_handler)
+    respx2_mock.post(_comments_url(42)).mock(side_effect=post_handler)
     async with make_client("tok") as client:
         result = await post_disposition(
             client,
@@ -373,7 +373,7 @@ async def test_post_disposition_archival_failure_sets_flag(
 
 @pytest.mark.asyncio
 async def test_post_disposition_archival_and_reopen_both_fail(
-    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    respx2_mock: respx2.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """body_tampered + non-FIXED + both downstream steps fail. The
     verdict comment still landed; both partial-failure flags are
@@ -383,15 +383,15 @@ async def test_post_disposition_archival_and_reopen_both_fail(
 
     call_count = {"n": 0}
 
-    def post_handler(request: httpx.Request) -> httpx.Response:
+    def post_handler(request: httpx2.Request) -> httpx2.Response:
         call_count["n"] += 1
         if call_count["n"] == 1:
-            return httpx.Response(201, json=_comment_response(call_count["n"]))
-        return httpx.Response(500, json={"message": "archival boom"})
+            return httpx2.Response(201, json=_comment_response(call_count["n"]))
+        return httpx2.Response(500, json={"message": "archival boom"})
 
-    respx_mock.post(_comments_url(42)).mock(side_effect=post_handler)
-    respx_mock.patch(_issue_url(42)).mock(
-        return_value=httpx.Response(500, json={"message": "reopen boom"})
+    respx2_mock.post(_comments_url(42)).mock(side_effect=post_handler)
+    respx2_mock.patch(_issue_url(42)).mock(
+        return_value=httpx2.Response(500, json={"message": "reopen boom"})
     )
     async with make_client("tok") as client:
         result = await post_disposition(
@@ -412,15 +412,15 @@ async def test_post_disposition_archival_and_reopen_both_fail(
 
 @pytest.mark.asyncio
 async def test_post_disposition_verdict_comment_failure_still_raises(
-    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    respx2_mock: respx2.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the verdict comment itself fails, post_disposition raises
     GitHubVerifyError — the orchestrator marks the finding
     POST_FAILED. This is distinct from the partial-failure flags
     above; here there's no audit trail to attach them to."""
     _fast_sleep_monkeypatch(monkeypatch)
-    respx_mock.post(_comments_url(42)).mock(
-        return_value=httpx.Response(500, json={"message": "comment boom"})
+    respx2_mock.post(_comments_url(42)).mock(
+        return_value=httpx2.Response(500, json={"message": "comment boom"})
     )
     async with make_client("tok") as client:
         with pytest.raises(GitHubVerifyError):

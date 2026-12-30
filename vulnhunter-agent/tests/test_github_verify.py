@@ -2,15 +2,15 @@
 
 Pure-function parts (URL parsers, header builders) are tested
 directly. The HTTP surfaces (REST + GraphQL) are tested against
-respx mocks — same pattern the existing ``agent/issues.py`` tests
+respx2 mocks — same pattern the existing ``agent/issues.py`` tests
 use.
 """
 
 from __future__ import annotations
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent._github_verify import (
     GitHubVerifyError,
@@ -155,9 +155,9 @@ def _issue_payload(number: int = 42, state: str = "closed", body: str = "") -> d
 
 
 @pytest.mark.asyncio
-async def test_get_issue_parses_response(respx_mock: respx.MockRouter) -> None:
-    respx_mock.get("https://api.github.com/repos/o/r/issues/42").mock(
-        return_value=httpx.Response(200, json=_issue_payload(body="hello"))
+async def test_get_issue_parses_response(respx2_mock: respx2.MockRouter) -> None:
+    respx2_mock.get("https://api.github.com/repos/o/r/issues/42").mock(
+        return_value=httpx2.Response(200, json=_issue_payload(body="hello"))
     )
     async with make_client("tok") as client:
         issue = await get_issue(
@@ -171,7 +171,7 @@ async def test_get_issue_parses_response(respx_mock: respx.MockRouter) -> None:
 
 @pytest.mark.asyncio
 async def test_get_issue_retries_on_503(
-    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    respx2_mock: respx2.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One retry on 5xx. Patch the backoff sleep so the test runs fast."""
 
@@ -184,12 +184,12 @@ async def test_get_issue_retries_on_503(
     import asyncio as _asyncio
     monkeypatch.setattr(_asyncio, "sleep", fast_sleep)
 
-    route = respx_mock.get(
+    route = respx2_mock.get(
         "https://api.github.com/repos/o/r/issues/42"
     ).mock(
         side_effect=[
-            httpx.Response(503, json={"message": "rate"}),
-            httpx.Response(200, json=_issue_payload()),
+            httpx2.Response(503, json={"message": "rate"}),
+            httpx2.Response(200, json=_issue_payload()),
         ]
     )
     async with make_client("tok") as client:
@@ -199,10 +199,10 @@ async def test_get_issue_retries_on_503(
 
 
 @pytest.mark.asyncio
-async def test_get_issue_404_does_not_retry(respx_mock: respx.MockRouter) -> None:
+async def test_get_issue_404_does_not_retry(respx2_mock: respx2.MockRouter) -> None:
     """Non-retryable status raises immediately, no second attempt."""
-    route = respx_mock.get("https://api.github.com/repos/o/r/issues/42").mock(
-        return_value=httpx.Response(404, json={"message": "not found"})
+    route = respx2_mock.get("https://api.github.com/repos/o/r/issues/42").mock(
+        return_value=httpx2.Response(404, json={"message": "not found"})
     )
     async with make_client("tok") as client:
         with pytest.raises(GitHubVerifyError, match="404"):
@@ -211,7 +211,7 @@ async def test_get_issue_404_does_not_retry(respx_mock: respx.MockRouter) -> Non
 
 
 @pytest.mark.asyncio
-async def test_list_comments_paginates(respx_mock: respx.MockRouter) -> None:
+async def test_list_comments_paginates(respx2_mock: respx2.MockRouter) -> None:
     """Follows the Link: rel=\"next\" header across pages."""
     page1 = [
         {
@@ -234,16 +234,16 @@ async def test_list_comments_paginates(respx_mock: respx.MockRouter) -> None:
     # calls. Both requests share the same base URL (the page-2 fetch
     # follows the Link header from page 1), so a single route is the
     # cleanest way to express the pagination dance.
-    respx_mock.get(
+    respx2_mock.get(
         url__startswith="https://api.github.com/repos/o/r/issues/42/comments"
     ).mock(
         side_effect=[
-            httpx.Response(
+            httpx2.Response(
                 200,
                 json=page1,
                 headers={"Link": f'<{next_url}>; rel="next"'},
             ),
-            httpx.Response(200, json=page2),
+            httpx2.Response(200, json=page2),
         ]
     )
     async with make_client("tok") as client:
@@ -252,7 +252,7 @@ async def test_list_comments_paginates(respx_mock: respx.MockRouter) -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_events_includes_close_event(respx_mock: respx.MockRouter) -> None:
+async def test_list_events_includes_close_event(respx2_mock: respx2.MockRouter) -> None:
     payload = [
         {
             "event": "closed",
@@ -267,9 +267,9 @@ async def test_list_events_includes_close_event(respx_mock: respx.MockRouter) ->
             "commit_id": None,
         },
     ]
-    respx_mock.get(
+    respx2_mock.get(
         "https://api.github.com/repos/o/r/issues/42/events"
-    ).mock(return_value=httpx.Response(200, json=payload))
+    ).mock(return_value=httpx2.Response(200, json=payload))
     async with make_client("tok") as client:
         events = await list_events(client, "github.com", IssueRef("o", "r", 42))
     assert len(events) == 2
@@ -282,10 +282,10 @@ async def test_list_events_includes_close_event(respx_mock: respx.MockRouter) ->
 
 
 @pytest.mark.asyncio
-async def test_list_user_content_edits_empty(respx_mock: respx.MockRouter) -> None:
+async def test_list_user_content_edits_empty(respx2_mock: respx2.MockRouter) -> None:
     """An issue with no edits returns an empty list."""
-    respx_mock.post("https://api.github.com/graphql").mock(
-        return_value=httpx.Response(
+    respx2_mock.post("https://api.github.com/graphql").mock(
+        return_value=httpx2.Response(
             200,
             json={
                 "data": {
@@ -307,10 +307,10 @@ async def test_list_user_content_edits_empty(respx_mock: respx.MockRouter) -> No
 
 @pytest.mark.asyncio
 async def test_list_user_content_edits_parses_nodes(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post("https://api.github.com/graphql").mock(
-        return_value=httpx.Response(
+    respx2_mock.post("https://api.github.com/graphql").mock(
+        return_value=httpx2.Response(
             200,
             json={
                 "data": {
@@ -347,12 +347,12 @@ async def test_list_user_content_edits_parses_nodes(
 
 @pytest.mark.asyncio
 async def test_list_user_content_edits_skips_null_diff(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
     """Metadata-only edits return ``null`` for the diff field; the
     function silently drops those (they're not body edits)."""
-    respx_mock.post("https://api.github.com/graphql").mock(
-        return_value=httpx.Response(
+    respx2_mock.post("https://api.github.com/graphql").mock(
+        return_value=httpx2.Response(
             200,
             json={
                 "data": {
@@ -388,10 +388,10 @@ async def test_list_user_content_edits_skips_null_diff(
 
 @pytest.mark.asyncio
 async def test_list_user_content_edits_errors_response(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
-    respx_mock.post("https://api.github.com/graphql").mock(
-        return_value=httpx.Response(
+    respx2_mock.post("https://api.github.com/graphql").mock(
+        return_value=httpx2.Response(
             200,
             json={"errors": [{"message": "permission denied"}]},
         )
@@ -405,7 +405,7 @@ async def test_list_user_content_edits_errors_response(
 
 @pytest.mark.asyncio
 async def test_list_user_content_edits_uses_pull_request_resolver_for_pr_ref(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
     """When the URL was a /pull/ alias (``ref.kind == "pull"``), the
     GraphQL query must select ``repository.pullRequest`` rather than
@@ -414,10 +414,10 @@ async def test_list_user_content_edits_uses_pull_request_resolver_for_pr_ref(
     keeps PR-aliased verify runs from hitting NOT_FOUND."""
     captured: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         import json
         captured["body"] = json.loads(request.content)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "data": {
@@ -430,7 +430,7 @@ async def test_list_user_content_edits_uses_pull_request_resolver_for_pr_ref(
             },
         )
 
-    respx_mock.post("https://api.github.com/graphql").mock(side_effect=handler)
+    respx2_mock.post("https://api.github.com/graphql").mock(side_effect=handler)
 
     async with make_client("tok") as client:
         edits = await list_user_content_edits(
@@ -446,17 +446,17 @@ async def test_list_user_content_edits_uses_pull_request_resolver_for_pr_ref(
 
 @pytest.mark.asyncio
 async def test_list_user_content_edits_uses_issue_resolver_for_issue_ref(
-    respx_mock: respx.MockRouter,
+    respx2_mock: respx2.MockRouter,
 ) -> None:
     """Default ``kind == "issue"`` continues to select
     ``repository.issue`` — verified by inspecting the outgoing query
     so a future refactor that drops the dispatch is caught."""
     captured: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         import json
         captured["body"] = json.loads(request.content)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "data": {
@@ -469,7 +469,7 @@ async def test_list_user_content_edits_uses_issue_resolver_for_issue_ref(
             },
         )
 
-    respx_mock.post("https://api.github.com/graphql").mock(side_effect=handler)
+    respx2_mock.post("https://api.github.com/graphql").mock(side_effect=handler)
 
     async with make_client("tok") as client:
         await list_user_content_edits(
@@ -483,11 +483,11 @@ async def test_list_user_content_edits_uses_issue_resolver_for_issue_ref(
 
 
 @pytest.mark.asyncio
-async def test_post_comment_returns_html_url(respx_mock: respx.MockRouter) -> None:
-    respx_mock.post(
+async def test_post_comment_returns_html_url(respx2_mock: respx2.MockRouter) -> None:
+    respx2_mock.post(
         "https://api.github.com/repos/o/r/issues/42/comments"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             201,
             json={
                 "id": 100,
@@ -504,16 +504,16 @@ async def test_post_comment_returns_html_url(respx_mock: respx.MockRouter) -> No
 
 
 @pytest.mark.asyncio
-async def test_reopen_issue_patches_state(respx_mock: respx.MockRouter) -> None:
+async def test_reopen_issue_patches_state(respx2_mock: respx2.MockRouter) -> None:
     captured: dict = {}
 
-    def capture(request: httpx.Request) -> httpx.Response:
+    def capture(request: httpx2.Request) -> httpx2.Response:
         import json
 
         captured["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"state": "open", "state_reason": "reopened"})
+        return httpx2.Response(200, json={"state": "open", "state_reason": "reopened"})
 
-    respx_mock.patch(
+    respx2_mock.patch(
         "https://api.github.com/repos/o/r/issues/42"
     ).mock(side_effect=capture)
     async with make_client("tok") as client:
@@ -528,11 +528,11 @@ async def test_reopen_issue_patches_state(respx_mock: respx.MockRouter) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_issue_uses_ghe_api_base(respx_mock: respx.MockRouter) -> None:
+async def test_get_issue_uses_ghe_api_base(respx2_mock: respx2.MockRouter) -> None:
     """Non-github.com hosts hit /api/v3 instead of api.github.com."""
-    respx_mock.get(
+    respx2_mock.get(
         "https://ghe.example.com/api/v3/repos/o/r/issues/42"
-    ).mock(return_value=httpx.Response(200, json=_issue_payload()))
+    ).mock(return_value=httpx2.Response(200, json=_issue_payload()))
     async with make_client("tok") as client:
         issue = await get_issue(
             client, "ghe.example.com", IssueRef("o", "r", 42)

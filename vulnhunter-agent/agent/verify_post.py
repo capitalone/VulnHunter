@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-import httpx
+import httpx2
 
 from ._github_verify import GitHubVerifyError, IssueRef, post_comment, reopen_issue
 
@@ -105,7 +105,7 @@ class PostResult:
 
 
 async def post_disposition(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     host: str,
     ref: IssueRef,
     *,

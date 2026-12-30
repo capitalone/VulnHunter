@@ -760,7 +760,7 @@ _VULN_ID_RE = re.compile(r"^VULN-\d+$")
 
 
 # Free-text fields (``notes``, ``evidence_text``) are capped to prevent
-# an oversized stringified exception (e.g. an ``httpx.HTTPStatusError``
+# an oversized stringified exception (e.g. an ``httpx2.HTTPStatusError``
 # echoing a 20 KB response body, or a verbose LLM rationale) from
 # blowing past downstream ingest field limits. The design doc calls out
 # this concern explicitly. Long values are truncated with a visible

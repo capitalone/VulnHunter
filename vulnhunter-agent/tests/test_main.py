@@ -151,11 +151,11 @@ def _patch_main_dependencies(
     monkeypatch.setattr(main_mod, "make_token_manager", lambda *a, **k: _FakeOAuth())
     # Standalone preflight makes a real HTTP call to GitHub; stub it out
     # in pipeline-level tests. Dedicated preflight tests below patch the
-    # underlying httpx.Client and exercise the real function.
+    # underlying httpx2.Client and exercise the real function.
     monkeypatch.setattr(main_mod, "_preflight_standalone_tokens", lambda **_kw: None)
     # Repo-properties resolution runs GET /repos/../properties/values
     # against GitHub. Not exercised in pipeline-level tests; substitute
-    # a blank RepoProperties so we don't build a real httpx.Client
+    # a blank RepoProperties so we don't build a real httpx2.Client
     # (which would trigger the str-verify deprecation).
     monkeypatch.setattr(
         main_mod.repo_props,
@@ -1505,8 +1505,8 @@ class TestModeDispatchAndFlagRejection:
 # TOKEN-CLIENT-005 — standalone-mode preflight
 # ---------------------------------------------------------------------------
 
-import httpx  # noqa: E402
-import respx  # noqa: E402
+import httpx2  # noqa: E402
+import respx2  # noqa: E402
 from dataclasses import replace as _replace_dc  # noqa: E402
 
 from agent.__main__ import (  # noqa: E402
@@ -1544,15 +1544,15 @@ class TestRequiredRoles:
 class TestPreflightStandaloneTokens:
     """TOKEN-CLIENT-005: GET /installation/repositories per required role.
 
-    The respx mocks let us assert the agent hits the right endpoint with
+    The respx2 mocks let us assert the agent hits the right endpoint with
     the right Authorization header without ever leaving the test process.
     """
 
     @pytest.fixture(autouse=True)
     def _stub_verify(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # resolve_verify returns a CA-bundle path when one is configured,
-        # which httpx's newer versions treat as a deprecated str-verify.
-        # Pin it to True so the preflight builds an httpx.Client cleanly.
+        # which httpx2's newer versions treat as a deprecated str-verify.
+        # Pin it to True so the preflight builds an httpx2.Client cleanly.
         monkeypatch.setattr(main_mod, "resolve_verify", lambda tls: True)
 
     def _cfg(
@@ -1575,11 +1575,11 @@ class TestPreflightStandaloneTokens:
             ),
         )
 
-    @respx.mock
+    @respx2.mock
     def test_no_required_roles_is_noop(self, populated_agent_config: Any) -> None:
         # Scan-only — no preflight calls should fire.
-        route = respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(200, json={})
+        route = respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(200, json={})
         )
         _preflight_standalone_tokens(
             config=self._cfg(populated_agent_config),
@@ -1589,10 +1589,10 @@ class TestPreflightStandaloneTokens:
         )
         assert route.call_count == 0
 
-    @respx.mock
+    @respx2.mock
     def test_200_accepts(self, populated_agent_config: Any) -> None:
-        respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(200, json={"repositories": []})
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(200, json={"repositories": []})
         )
         _preflight_standalone_tokens(
             config=self._cfg(populated_agent_config),
@@ -1601,13 +1601,13 @@ class TestPreflightStandaloneTokens:
             issues=True,
         )
 
-    @respx.mock
+    @respx2.mock
     def test_404_accepts(self, populated_agent_config: Any) -> None:
         # Classic PATs are not installation-scoped; they 404 on this endpoint
         # but the auth header was checked on the way to the 404, which is what
         # we actually care about.
-        respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(404)
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(404)
         )
         _preflight_standalone_tokens(
             config=self._cfg(populated_agent_config),
@@ -1616,10 +1616,10 @@ class TestPreflightStandaloneTokens:
             issues=True,
         )
 
-    @respx.mock
+    @respx2.mock
     def test_401_raises_with_role(self, populated_agent_config: Any) -> None:
-        respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(401, json={"message": "Bad credentials"})
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(401, json={"message": "Bad credentials"})
         )
         with pytest.raises(PreflightError, match="scan_token failed preflight"):
             _preflight_standalone_tokens(
@@ -1629,12 +1629,12 @@ class TestPreflightStandaloneTokens:
                 issues=True,
             )
 
-    @respx.mock
+    @respx2.mock
     def test_403_raises_with_role(self, populated_agent_config: Any) -> None:
         # A "real" 403 — not the App-endpoint-vs-PAT mismatch — must still
         # fail preflight. E.g. token revoked, SSO not authorized.
-        respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(
                 403,
                 json={"message": "Resource not accessible by personal access token"},
             )
@@ -1647,14 +1647,14 @@ class TestPreflightStandaloneTokens:
                 issues=True,
             )
 
-    @respx.mock
+    @respx2.mock
     def test_403_pat_on_app_endpoint_passes(self, populated_agent_config: Any) -> None:
         """Classic/fine-grained PATs get a 403 with the "must authenticate
         with an installation access token" body on the App-only endpoint.
         The auth layer already accepted the token — preflight must
         recognize this shape and pass, not fail."""
-        respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(
                 403,
                 json={
                     "message": (
@@ -1674,15 +1674,15 @@ class TestPreflightStandaloneTokens:
             issues=True,
         )  # no raise
 
-    @respx.mock
+    @respx2.mock
     def test_403_includes_body_headers_and_fingerprint(
         self, populated_agent_config: Any
     ) -> None:
         """Preflight error must carry GitHub's actual response + a token
         fingerprint so the operator can distinguish scope vs. SSO vs.
         stale-token-in-container from a single log line."""
-        respx.get("https://api.github.com/installation/repositories").mock(
-            return_value=httpx.Response(
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            return_value=httpx2.Response(
                 403,
                 headers={
                     "X-GitHub-Request-Id": "AAAA:BBBB:CCCC",
@@ -1719,12 +1719,12 @@ class TestPreflightStandaloneTokens:
         # The token itself never appears — only the 4-char prefix/suffix.
         assert "ghp_x" * 36 not in msg
 
-    @respx.mock
+    @respx2.mock
     def test_network_error_surfaces_as_preflight_error(
         self, populated_agent_config: Any
     ) -> None:
-        respx.get("https://api.github.com/installation/repositories").mock(
-            side_effect=httpx.ConnectError("network down")
+        respx2.get("https://api.github.com/installation/repositories").mock(
+            side_effect=httpx2.ConnectError("network down")
         )
         with pytest.raises(PreflightError, match="failed to reach"):
             _preflight_standalone_tokens(
@@ -1734,14 +1734,14 @@ class TestPreflightStandaloneTokens:
                 issues=True,
             )
 
-    @respx.mock
+    @respx2.mock
     def test_auth_header_carries_scan_token_first(
         self, populated_agent_config: Any
     ) -> None:
         """For scan+publish+issues, both roles checked; scan goes first."""
-        route = respx.get(
+        route = respx2.get(
             "https://api.github.com/installation/repositories"
-        ).mock(return_value=httpx.Response(200, json={}))
+        ).mock(return_value=httpx2.Response(200, json={}))
         _preflight_standalone_tokens(
             config=self._cfg(
                 populated_agent_config,
@@ -1757,13 +1757,13 @@ class TestPreflightStandaloneTokens:
         headers = [c.request.headers["authorization"] for c in route.calls]
         assert headers == ["Bearer ghp_scan_xyz", "Bearer ghp_rep_xyz"]
 
-    @respx.mock
+    @respx2.mock
     def test_enterprise_host_uses_v3_api_base(
         self, populated_agent_config: Any
     ) -> None:
-        route = respx.get(
+        route = respx2.get(
             "https://enterprise.example.com/api/v3/installation/repositories"
-        ).mock(return_value=httpx.Response(200, json={}))
+        ).mock(return_value=httpx2.Response(200, json={}))
         _preflight_standalone_tokens(
             config=self._cfg(populated_agent_config, host="enterprise.example.com"),
             scan=True,

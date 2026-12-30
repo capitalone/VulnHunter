@@ -20,7 +20,7 @@ don't care which auth mode is active:
 
 TLS trust store resolution (OAuth path):
     1. tls.ssl_cert_path from config, if set
-    2. system trust (httpx default, backed by certifi)
+    2. system trust (httpx2 default, backed by certifi)
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import logging
 import time
 from typing import Protocol
 
-import httpx
+import httpx2
 
 from .config import AgentConfig, OAuthConfig, TLSConfig
 
@@ -51,7 +51,7 @@ class AuthTokenError(RuntimeError):
 
 
 def resolve_verify(tls: TLSConfig) -> str | bool:
-    """Resolve the verify= parameter passed to httpx for TLS validation."""
+    """Resolve the verify= parameter passed to httpx2 for TLS validation."""
     if tls.ssl_cert_path:
         logger.info("Using CA bundle from config: %s", tls.ssl_cert_path)
         return tls.ssl_cert_path
@@ -114,7 +114,7 @@ class OAuthTokenManager:
 
     def _refresh(self) -> str:
         try:
-            with httpx.Client(verify=self._verify) as client:
+            with httpx2.Client(verify=self._verify) as client:
                 response = client.post(
                     self._oauth.token_endpoint,
                     data={
@@ -125,9 +125,9 @@ class OAuthTokenManager:
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                     timeout=self._oauth.http_timeout_seconds,
                 )
-        except httpx.TimeoutException as exc:
+        except httpx2.TimeoutException as exc:
             raise AuthTokenError(f"Token request timed out: {exc}") from exc
-        except httpx.RequestError as exc:
+        except httpx2.RequestError as exc:
             raise AuthTokenError(f"Token request connection error: {exc}") from exc
 
         if response.status_code != 200:

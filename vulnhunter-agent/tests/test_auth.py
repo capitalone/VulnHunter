@@ -6,9 +6,9 @@ import logging
 import sys
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
-import respx
+import respx2
 
 from agent import auth as auth_mod
 from agent.auth import (
@@ -67,27 +67,27 @@ def token_manager(monkeypatch: pytest.MonkeyPatch) -> OAuthTokenManager:
 
 
 class TestOAuthTokenManager:
-    @respx.mock
+    @respx2.mock
     def test_first_call_triggers_refresh(
         self, token_manager: OAuthTokenManager
     ) -> None:
-        route = respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(
+        route = respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(
                 200, json={"access_token": "tok-1", "expires_in": 3600}
             )
         )
         assert token_manager.get_valid_token() == "tok-1"
         assert route.called
 
-    @respx.mock
+    @respx2.mock
     def test_second_call_within_expiry_uses_cache(
         self,
         token_manager: OAuthTokenManager,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(auth_mod.time, "time", lambda: 1000.0)
-        route = respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(
+        route = respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(
                 200, json={"access_token": "tok-1", "expires_in": 3600}
             )
         )
@@ -97,17 +97,17 @@ class TestOAuthTokenManager:
         assert token_manager.get_valid_token() == "tok-1"
         assert route.call_count == 1  # not refreshed
 
-    @respx.mock
+    @respx2.mock
     def test_second_call_after_expiry_refreshes(
         self,
         token_manager: OAuthTokenManager,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(auth_mod.time, "time", lambda: 1000.0)
-        respx.post("https://oauth.example.com/token").mock(
+        respx2.post("https://oauth.example.com/token").mock(
             side_effect=[
-                httpx.Response(200, json={"access_token": "first", "expires_in": 100}),
-                httpx.Response(200, json={"access_token": "second", "expires_in": 100}),
+                httpx2.Response(200, json={"access_token": "first", "expires_in": 100}),
+                httpx2.Response(200, json={"access_token": "second", "expires_in": 100}),
             ]
         )
         assert token_manager.get_valid_token() == "first"
@@ -115,15 +115,15 @@ class TestOAuthTokenManager:
         monkeypatch.setattr(auth_mod.time, "time", lambda: 5000.0)
         assert token_manager.get_valid_token() == "second"
 
-    @respx.mock
+    @respx2.mock
     def test_200_with_valid_body_records_expiry(
         self,
         token_manager: OAuthTokenManager,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(auth_mod.time, "time", lambda: 1000.0)
-        respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(
+        respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(
                 200, json={"access_token": "abc", "expires_in": 200}
             )
         )
@@ -131,22 +131,22 @@ class TestOAuthTokenManager:
         # expiry = now + lifetime * factor = 1000 + 200*0.9 = 1180
         assert token_manager._token_expiry == pytest.approx(1180.0)
 
-    @respx.mock
+    @respx2.mock
     def test_200_missing_access_token_raises(
         self, token_manager: OAuthTokenManager
     ) -> None:
-        respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(200, json={"expires_in": 60})
+        respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(200, json={"expires_in": 60})
         )
         with pytest.raises(AuthTokenError, match="access_token"):
             token_manager.get_valid_token()
 
-    @respx.mock
+    @respx2.mock
     def test_non_200_raises_with_status_and_body(
         self, token_manager: OAuthTokenManager
     ) -> None:
-        respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(403, text="forbidden-detail")
+        respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(403, text="forbidden-detail")
         )
         with pytest.raises(AuthTokenError) as exc:
             token_manager.get_valid_token()
@@ -154,27 +154,27 @@ class TestOAuthTokenManager:
         assert "403" in msg
         assert "forbidden-detail" in msg
 
-    @respx.mock
+    @respx2.mock
     def test_timeout_exception_raises(
         self, token_manager: OAuthTokenManager
     ) -> None:
-        respx.post("https://oauth.example.com/token").mock(
-            side_effect=httpx.TimeoutException("timed out")
+        respx2.post("https://oauth.example.com/token").mock(
+            side_effect=httpx2.TimeoutException("timed out")
         )
         with pytest.raises(AuthTokenError, match="timed out"):
             token_manager.get_valid_token()
 
-    @respx.mock
+    @respx2.mock
     def test_request_error_raises(
         self, token_manager: OAuthTokenManager
     ) -> None:
-        respx.post("https://oauth.example.com/token").mock(
-            side_effect=httpx.ConnectError("connection refused")
+        respx2.post("https://oauth.example.com/token").mock(
+            side_effect=httpx2.ConnectError("connection refused")
         )
         with pytest.raises(AuthTokenError, match="connection error"):
             token_manager.get_valid_token()
 
-    @respx.mock
+    @respx2.mock
     def test_expires_in_missing_uses_default_lifetime(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -185,18 +185,18 @@ class TestOAuthTokenManager:
             _oauth_cfg(default_lifetime_seconds=1234, expiry_safety_factor=1.0),
             _tls_cfg(""),
         )
-        respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(200, json={"access_token": "abc"})
+        respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(200, json={"access_token": "abc"})
         )
         mgr.get_valid_token()
         assert mgr._token_expiry == pytest.approx(1234.0)
 
-    @respx.mock
+    @respx2.mock
     def test_request_body_is_form_encoded_with_credentials(
         self, token_manager: OAuthTokenManager
     ) -> None:
-        route = respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(200, json={"access_token": "x"})
+        route = respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(200, json={"access_token": "x"})
         )
         token_manager.get_valid_token()
         request = route.calls.last.request
@@ -206,14 +206,14 @@ class TestOAuthTokenManager:
         assert "client_id=cid" in body
         assert "client_secret=csec" in body
 
-    @respx.mock
+    @respx2.mock
     def test_bearer_never_logged_at_info(
         self,
         token_manager: OAuthTokenManager,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        respx.post("https://oauth.example.com/token").mock(
-            return_value=httpx.Response(
+        respx2.post("https://oauth.example.com/token").mock(
+            return_value=httpx2.Response(
                 200, json={"access_token": "super-secret-token", "expires_in": 60}
             )
         )
@@ -233,15 +233,15 @@ class TestSigV4TokenManager:
         # No bearer exists in SigV4 mode — the CLI signs with the AWS chain.
         assert SigV4TokenManager().get_valid_token() == ""
 
-    @respx.mock
+    @respx2.mock
     def test_no_network_calls(self) -> None:
-        # Deterministic + offline: get_valid_token must not touch httpx.
-        # respx.mock with no routes registered raises on ANY outbound
-        # httpx request; the explicit zero-calls assert makes the
+        # Deterministic + offline: get_valid_token must not touch httpx2.
+        # respx2.mock with no routes registered raises on ANY outbound
+        # httpx2 request; the explicit zero-calls assert makes the
         # contract visible either way.
         mgr = SigV4TokenManager(name="probe")
         assert mgr.get_valid_token() == ""
-        assert len(respx.calls) == 0
+        assert len(respx2.calls) == 0
 
 
 class TestMakeTokenManager:
