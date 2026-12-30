@@ -76,6 +76,7 @@ from .verify_resolve import (
     authorized_token_path_prefixes,
     clone_additional_repo,
     clone_target_repo,
+    is_alias_hint,
     repo_identity,
     resolve_repo_hint,
     stage_report,
@@ -1010,6 +1011,17 @@ def _process_clone_request(
     regardless of whether that clone ultimately succeeds. Cheap early-skips
     (empty hint, already-ignored, unresolved) do NOT consume the budget.
 
+    Alias-resolved hints (``is_alias_hint``: the hint is a key of the
+    operator-authored ``aliases``) are exempt from the budget whenever the
+    cap is above 0, and are tried before all other references. Both the budget
+    and the phase deadline are otherwise spent in the extractor's output
+    order, so attacker-supplied URLs ahead of a configured alias could use up
+    either one and the aliased repo would never be cloned (#63). The alias
+    table bounds the extra attempts (each alias key is tried at most once per
+    run) and the phase deadline, which applies to aliases too, bounds their
+    run time. ``max_additional_repos = 0`` still disables cross-repo cloning
+    entirely, aliases included.
+
     Duplicate mentions of the same repository — keyed by
     ``repo_identity`` of the resolved URL, so an alias, an ``org/repo``
     alias key and the various URL spellings of one repo collapse — are
@@ -1018,6 +1030,10 @@ def _process_clone_request(
     - **cloned**: later spellings are skipped (no re-clone, no budget).
     - **skipped by the cap**: later spellings are recorded in
       ``state.ignored_hints`` too, so R6 covers claims citing any spelling.
+    - **too little time to start** (``CloneDeadlineError``): only that
+      spelling is recorded. The next one is tried, since it may not need the
+      time held back for the token scrub. If it clones, the earlier spelling
+      is removed from ``state.ignored_hints``.
     - **clone failed**: the next spelling IS tried, charging the budget as
       usual. Clone failures depend on the URL (transport, credentials, port),
       not the repo, so one bad spelling — an SSH URL on a runner without a
@@ -1036,25 +1052,33 @@ def _process_clone_request(
     of cloning. ``clone_phase_deadline_seconds`` bounds the whole phase: the
     deadline is passed to every clone, where it limits both ``git clone`` and
     the token scrub after it (see ``shallow_clone``). References there is no
-    time left to clone are handled like those past the cap (not cloned, every
-    spelling recorded in ``state.ignored_hints``).
+    time left to clone are not cloned and are recorded in
+    ``state.ignored_hints``.
     """
     additional_repos_dir.mkdir(parents=True, exist_ok=True)
-    sources = payload.get("requested_sources", []) or []
+    # Stable sort: alias references first, otherwise the extractor's order.
+    sources = sorted(
+        payload.get("requested_sources", []) or [],
+        key=lambda e: not is_alias_hint((e or {}).get("repo_hint", ""), aliases),
+    )
     deadline = time.monotonic() + clone_phase_deadline_seconds
     attempts = 0
     # repo identity -> outcome of the latest attempt: "ok", "failed", "capped"
     # (skipped by the attempt cap or by the phase deadline)
     seen: dict[str, str] = {}
     # repo identity -> hints this call added to ignored_hints after a failed
-    # clone, so they can be withdrawn if a later spelling clones.
+    # clone, or a spelling there was too little time to start, so they can be
+    # withdrawn if a later spelling clones.
     failed_hints: dict[str, list[str]] = {}
     skipped = 0
-    skipped_deadline = 0
+    skipped_deadline: set[str] = set()  # repo identities
     for entry in sources:
         hint = (entry or {}).get("repo_hint", "")
         if not hint or hint in state.ignored_hints:
             continue
+        # Operator-configured aliases are exempt from the attempt budget so
+        # attacker-supplied URLs earlier in the list can't crowd them out.
+        exempt = max_additional_repos > 0 and is_alias_hint(hint, aliases)
         url = resolve_repo_hint(hint, aliases, allowed_hosts=allowed_hosts)
         if url is None:
             state.ignored_hints.add(hint)
@@ -1075,10 +1099,9 @@ def _process_clone_request(
             continue
         # outcome is None (first mention) or "failed" (an earlier spelling
         # failed to clone; this one may work), so fall through and try it.
-        # This entry cleared the cheap pre-checks and is about to reach the
-        # (expensive) clone stage: charge the attempt budget here so that
-        # failed clones count too.
-        if attempts >= max_additional_repos:
+        # A non-exempt entry that reaches the (expensive) clone stage charges
+        # the attempt budget here so that failed clones count too.
+        if not exempt and attempts >= max_additional_repos:
             # Over the cap: don't clone, but record the hint so the R6
             # annotation tells the skill the verifier lacked access to it.
             seen[identity] = "capped"
@@ -1089,9 +1112,10 @@ def _process_clone_request(
             # Clone phase deadline passed: same handling as the cap.
             seen[identity] = "capped"
             state.ignored_hints.add(hint)
-            skipped_deadline += 1
+            skipped_deadline.add(identity)
             continue
-        attempts += 1
+        if not exempt:
+            attempts += 1
         try:
             clone_root = additional_repos_dir / _clone_subdir(hint, identity)
             local = clone_additional_repo(
@@ -1104,11 +1128,14 @@ def _process_clone_request(
                 deadline=deadline,
             )
         except CloneDeadlineError:
-            # Too little time left to start this one: no attempt was made.
-            attempts -= 1
-            seen[identity] = "capped"
+            # Too little time left to start this spelling: no attempt was
+            # made. The identity is not marked, because a spelling that needs
+            # no token (SSH) holds no time back for the scrub and may fit.
+            if not exempt:
+                attempts -= 1
             state.ignored_hints.add(hint)
-            skipped_deadline += 1
+            failed_hints.setdefault(identity, []).append(hint)
+            skipped_deadline.add(identity)
             continue
         except ResolveError as exc:
             seen[identity] = "failed"
@@ -1125,6 +1152,7 @@ def _process_clone_request(
         seen[identity] = "ok"
         for stale in failed_hints.pop(identity, []):
             state.ignored_hints.discard(stale)
+        skipped_deadline.discard(identity)
         if local in state.additional_repos:
             continue
         state.additional_repos.append(local)
@@ -1144,7 +1172,7 @@ def _process_clone_request(
             "further distinct cross-repo reference(s) and recorded them as "
             "ignored (R6).",
             clone_phase_deadline_seconds,
-            skipped_deadline,
+            len(skipped_deadline),
         )
 
 
