@@ -8,9 +8,18 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
+else:
+    msvcrt = None  # type: ignore[assignment]
 
 from ._url import inject_token, redact
 
@@ -73,6 +82,38 @@ def _unscrubbed_marker(target: Path) -> Path:
     return target.with_name(f".{target.name}.token-not-scrubbed")
 
 
+@contextmanager
+def _destination_lock(target: Path) -> Iterator[None]:
+    """Hold an exclusive lock for operations on one checkout destination.
+
+    Reuse checks, checkout creation, token scrubbing and cleanup for the same
+    destination are serialized across processes (and threads) so nobody can
+    observe or unlink another caller's in-progress marker. The kernel releases
+    the lock if the holder dies, so a crashed clone cannot wedge later scans;
+    the lock file itself is left in place because unlinking it would let two
+    callers lock different inodes for the same destination.
+    """
+    lock_path = target.with_name(f".{target.name}.clone-lock")
+    with open(lock_path, "a+b") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:  # pragma: no cover - Windows
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            else:  # pragma: no cover - Windows
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def _discard_clone(target: Path) -> bool:
     """Delete a clone that must not be used. Returns False, and logs, if the
     directory is still there; its marker is then kept to block reuse."""
@@ -121,10 +162,39 @@ def shallow_clone(
     A checkout whose token could not be scrubbed, and could not be deleted
     either, is never reused: ``RuntimeError`` is raised until it is deleted by
     hand (or ``re_clone=True`` removes it).
+
+    Callers sharing a destination are serialized by ``_destination_lock`` for
+    the whole operation, so an in-progress checkout is never handed out or
+    mistaken for a reusable one.
     """
     base = Path(clone_base_dir).expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
     target = base / _derive_repo_name(repo_url)
+    with _destination_lock(target):
+        return _shallow_clone_locked(
+            repo_url,
+            target,
+            timeout_seconds=timeout_seconds,
+            re_clone=re_clone,
+            github_token=github_token,
+            github_host=github_host,
+            allowed_token_path_prefixes=allowed_token_path_prefixes,
+            deadline=deadline,
+        )
+
+
+def _shallow_clone_locked(
+    repo_url: str,
+    target: Path,
+    *,
+    timeout_seconds: int,
+    re_clone: bool,
+    github_token: str,
+    github_host: str,
+    allowed_token_path_prefixes: Iterable[str] | None,
+    deadline: float | None,
+) -> Path:
+    """Body of ``shallow_clone``; the caller must hold ``target``'s lock."""
     marker = _unscrubbed_marker(target)
 
     if target.exists():
@@ -140,7 +210,8 @@ def shallow_clone(
         logger.info("Removing existing clone (re-clone requested): %s", target)
         shutil.rmtree(target)
 
-    # No checkout here any more, so a marker left from one is out of date.
+    # We hold the destination lock and no checkout exists here, so any marker
+    # left from an earlier checkout is stale.
     marker.unlink(missing_ok=True)
 
     logger.info("Cloning %s -> %s", redact(repo_url), target)
@@ -312,84 +383,92 @@ def clone_at_commit(
             f"commit must be a 7-40 char hex SHA, got {commit!r}"
         )
 
-    # Step 1: ordinary shallow clone of the default branch.
-    target = shallow_clone(
-        repo_url,
-        clone_base_dir,
-        timeout_seconds=timeout_seconds,
-        re_clone=re_clone,
-        github_token=github_token,
-        github_host=github_host,
-        allowed_token_path_prefixes=allowed_token_path_prefixes,
-    )
+    base = Path(clone_base_dir).expanduser().resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    target = base / _derive_repo_name(repo_url)
 
-    # If the default-branch HEAD already happens to be the requested
-    # commit, skip the extra fetch — common case when the issue closed
-    # very recently and the fix is already on main.
-    head_check = subprocess.run(  # nosec B603 — static argv, target is agent-owned Path
-        [_GIT_EXECUTABLE, "rev-parse", "HEAD"],
-        cwd=str(target),
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if head_check.returncode == 0 and head_check.stdout.strip() == commit:
-        logger.info("Default HEAD already matches commit %s", commit[:12])
+    # Hold the destination lock across the clone, fetch and checkout so a
+    # concurrent caller cannot reuse or remove the checkout mid-pin.
+    with _destination_lock(target):
+        # Step 1: ordinary shallow clone of the default branch.
+        target = _shallow_clone_locked(
+            repo_url,
+            target,
+            timeout_seconds=timeout_seconds,
+            re_clone=re_clone,
+            github_token=github_token,
+            github_host=github_host,
+            allowed_token_path_prefixes=allowed_token_path_prefixes,
+            deadline=None,
+        )
+
+        # If the default-branch HEAD already happens to be the requested
+        # commit, skip the extra fetch — common case when the issue closed
+        # very recently and the fix is already on main.
+        head_check = subprocess.run(  # nosec B603 — static argv, target is agent-owned Path
+            [_GIT_EXECUTABLE, "rev-parse", "HEAD"],
+            cwd=str(target),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if head_check.returncode == 0 and head_check.stdout.strip() == commit:
+            logger.info("Default HEAD already matches commit %s", commit[:12])
+            return target
+
+        # Step 2: fetch the specific commit shallowly. We need an
+        # auth-bearing URL for the fetch in case the repo is private.
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        effective_url = inject_token(
+            repo_url,
+            github_token,
+            github_host,
+            allowed_path_prefixes=allowed_token_path_prefixes,
+        )
+
+        logger.info("Fetching commit %s from %s", commit[:12], redact(repo_url))
+        # CWE-88 guard: '--' end-of-options separator before the URL; commit is
+        # already validated as a hex SHA above so it cannot be option-like.
+        _reject_option_like(effective_url, "fetch URL")
+        fetch = subprocess.run(  # nosec B603 — static argv, target is agent-owned Path
+            [
+                _GIT_EXECUTABLE,
+                "fetch",
+                "--depth",
+                "1",
+                "--",
+                effective_url,
+                commit,
+            ],
+            cwd=str(target),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+        if fetch.returncode != 0:
+            raise RuntimeError(
+                f"git fetch for commit {commit} failed (exit {fetch.returncode}) "
+                f"on {redact(repo_url)}: {redact(fetch.stderr.strip())}"
+            )
+
+        # Step 3: check out FETCH_HEAD (which now points at the requested
+        # commit) into the working tree. We deliberately don't move a
+        # branch ref — detached HEAD is fine for verify reads.
+        checkout = subprocess.run(  # nosec B603 — static argv, target is agent-owned Path
+            [_GIT_EXECUTABLE, "checkout", "--detach", commit],
+            cwd=str(target),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if checkout.returncode != 0:
+            raise RuntimeError(
+                f"git checkout {commit} failed (exit {checkout.returncode}) "
+                f"on {redact(repo_url)}: {redact(checkout.stderr.strip())}"
+            )
+
+        logger.info("Checked out commit %s in %s", commit[:12], target)
         return target
-
-    # Step 2: fetch the specific commit shallowly. We need an
-    # auth-bearing URL for the fetch in case the repo is private.
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    effective_url = inject_token(
-        repo_url,
-        github_token,
-        github_host,
-        allowed_path_prefixes=allowed_token_path_prefixes,
-    )
-
-    logger.info("Fetching commit %s from %s", commit[:12], redact(repo_url))
-    # CWE-88 guard: '--' end-of-options separator before the URL; commit is
-    # already validated as a hex SHA above so it cannot be option-like.
-    _reject_option_like(effective_url, "fetch URL")
-    fetch = subprocess.run(  # nosec B603 — static argv, target is agent-owned Path
-        [
-            _GIT_EXECUTABLE,
-            "fetch",
-            "--depth",
-            "1",
-            "--",
-            effective_url,
-            commit,
-        ],
-        cwd=str(target),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-    )
-    if fetch.returncode != 0:
-        raise RuntimeError(
-            f"git fetch for commit {commit} failed (exit {fetch.returncode}) "
-            f"on {redact(repo_url)}: {redact(fetch.stderr.strip())}"
-        )
-
-    # Step 3: check out FETCH_HEAD (which now points at the requested
-    # commit) into the working tree. We deliberately don't move a
-    # branch ref — detached HEAD is fine for verify reads.
-    checkout = subprocess.run(  # nosec B603 — static argv, target is agent-owned Path
-        [_GIT_EXECUTABLE, "checkout", "--detach", commit],
-        cwd=str(target),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if checkout.returncode != 0:
-        raise RuntimeError(
-            f"git checkout {commit} failed (exit {checkout.returncode}) "
-            f"on {redact(repo_url)}: {redact(checkout.stderr.strip())}"
-        )
-
-    logger.info("Checked out commit %s in %s", commit[:12], target)
-    return target
