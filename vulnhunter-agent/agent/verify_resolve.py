@@ -29,7 +29,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .clone import clone_at_commit, shallow_clone
+from .clone import CloneDeadlineError, clone_at_commit, shallow_clone
 from .config import AgentConfig, GitHubConfig, PublishConfig, VerifyConfig
 from .issues_remote_report import DownloadedReport, download_named_report
 
@@ -60,27 +60,68 @@ def _hint_host(url: str) -> str | None:
     return parsed.hostname.lower() if parsed.hostname else None
 
 
-def repo_identity(url: str) -> str:
-    """Normalize a resolved clone URL to a ``host/owner/repo`` identity key.
+_DEFAULT_PORTS = {"https": 443, "http": 80, "ssh": 22, "git": 9418}
+# Hosts that treat owner/repo case-insensitively. Callers add the configured
+# GitHub host (which may be a GitHub Enterprise hostname).
+_CASE_INSENSITIVE_HOSTS = frozenset({"github.com"})
+
+
+def repo_identity(url: str, case_insensitive_hosts: Iterable[str] = ()) -> str:
+    """Normalize a resolved clone URL to a ``host[:port]/owner/repo`` identity key.
 
     Used to dedupe cross-repo references that name the same repository in
     different spellings (alias vs. URL, ``.git`` suffix, trailing slash,
-    case, HTTPS vs. ``ssh://`` vs. scp-like ``git@host:path``) so that
-    duplicate mentions do not each consume a clone attempt. Scheme, user
-    info and port are dropped; host and path are lowercased (GitHub-style
-    hosts treat owner/repo case-insensitively).
+    HTTPS vs. ``ssh://`` vs. scp-like ``git@host:path``) so that duplicate
+    mentions do not each consume a clone attempt. Scheme and user info are
+    dropped and the host is lowercased.
+
+    Two things are kept so that distinct repositories never merge (a merged
+    second repo would be skipped with no R6 entry):
+
+    - A non-default port: ``git.example.com:8443/org/repo`` is not
+      ``git.example.com/org/repo``. The scheme's default port (443, 80, 22,
+      9418) counts as no port, and on the GitHub hosts below the port is
+      dropped entirely.
+    - Path case, except on hosts known to treat owner/repo
+      case-insensitively: ``github.com`` and ``case_insensitive_hosts``
+      (the configured GitHub host). A self-hosted forge may serve
+      ``Org/Repo`` and ``org/repo`` as two repositories.
+
+    An IPv6 host keeps its brackets (``[2001:db8::1]:8443``). ``urlparse``
+    drops them, and without them ``[2001:db8::1]:8443`` and
+    ``[2001:db8::1:8443]`` would format to the same key.
     """
     cleaned = url.strip()
+    port: int | None = None
     if cleaned.startswith("git@") and "://" not in cleaned:
         host, _, path = cleaned[len("git@"):].partition(":")
     else:
         parsed = urlparse(cleaned)
         host = parsed.hostname or ""
         path = parsed.path
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if port is not None and _DEFAULT_PORTS.get(parsed.scheme.lower()) == port:
+            port = None
+    host = host.lower()
     path = path.strip("/")
     if path.lower().endswith(".git"):
         path = path[: -len(".git")]
-    return f"{host.lower()}/{path.strip('/').lower()}"
+    path = path.strip("/")
+    insensitive = _CASE_INSENSITIVE_HOSTS | {h.strip().lower() for h in case_insensitive_hosts}
+    if host in insensitive:
+        # One GitHub instance serves one namespace whatever port a spelling
+        # names (an odd port just fails to clone), so the port is dropped too.
+        # That keeps a failed ":9999" spelling in the same identity as the
+        # working one, so it is withdrawn from ignored_hints when that clones.
+        path = path.lower()
+        port = None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    authority = f"{host}:{port}" if port is not None else host
+    return f"{authority}/{path}"
 
 
 def resolve_repo_hint(
@@ -153,6 +194,7 @@ def clone_additional_repo(
     github_host: str,
     timeout_seconds: int,
     allowed_token_path_prefixes: Iterable[str] = (),
+    deadline: float | None = None,
 ) -> Path:
     """Shallow-clone a resolved additional-repo URL into ``base_dir``.
 
@@ -165,6 +207,10 @@ def clone_additional_repo(
     Additional repos come from attacker-influenceable comment hints, so
     the token is attached only for operator-authorized paths; an empty
     tuple (the default) attaches no token at all.
+
+    ``deadline`` is forwarded to ``shallow_clone``; its
+    ``CloneDeadlineError`` (no clone was started) is passed through rather
+    than wrapped, so the caller can tell it from a failed clone.
     """
     base_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -175,7 +221,10 @@ def clone_additional_repo(
             github_token=github_token,
             github_host=github_host,
             allowed_token_path_prefixes=allowed_token_path_prefixes,
+            deadline=deadline,
         )
+    except CloneDeadlineError:
+        raise
     except RuntimeError as exc:
         raise ResolveError(
             f"Could not clone additional repo {url!r}: {exc}"
